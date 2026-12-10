@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com https://apis.google.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; img-src 'self' data: blob: https://i.ytimg.com https://yt3.ggpht.com https://*.googleusercontent.com https://*.ggpht.com; connect-src 'self' https://accounts.google.com https://apis.google.com https://www.googleapis.com https://youtube.googleapis.com https://oauth2.googleapis.com https://api.openai.com https://openrouter.ai https://api.groq.com https://generativelanguage.googleapis.com https://api.deepseek.com https://api.together.xyz https://api.mistral.ai; frame-src https://accounts.google.com; media-src 'self' blob:; worker-src 'self' blob:" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <title>DualPost Studio Web (Test)</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="web.css" />
+</head>
+<body>
+<div class="dpw-banner" role="note">TEST VERSION, online · DualPost Studio Web</div>
+<div class="x-app">
+  <div class="x-title">
+    <button type="button" class="dpw-menu" id="dpw-menu" aria-label="Menu">☰</button>
+    <span class="x-logo">DP</span>
+    <h1>DualPost Studio</h1>
+    <span class="x-ver" id="app-ver">v1.0</span>
+  </div>
+
+  <div class="x-body">
+    <aside class="x-side">
+      <p class="x-side__cap" data-i18n="studio">Studio</p>
+      <nav class="x-nav" id="x-nav" aria-label="App screens">
+        <button type="button" data-screen="dashboard"><span class="x-ico">▦</span> <span data-i18n="nav.dashboard">Dashboard</span></button>
+        <button type="button" data-screen="upload" aria-current="true"><span class="x-ico">↑</span> <span data-i18n="nav.upload">New Upload</span></button>
+        <button type="button" data-screen="drafts"><span class="x-ico">✎</span> <span>Drafts</span><span class="x-badge-n" id="draft-count" hidden>0</span></button>
+        <button type="button" data-screen="bulk"><span class="x-ico">⇶</span> <span data-i18n="nav.bulk">Bulk Upload</span></button>
+        <button type="button" data-screen="live"><span class="x-ico" style="color:#ff4d4f">●</span> <span>Live</span><span class="x-badge-n" id="live-count" hidden>0</span></button>
+        <button type="button" data-screen="copyright"><span class="x-ico">©</span> <span>Copyright</span><span class="x-badge-n" id="cr-count" hidden>0</span></button>
+        <button type="button" data-screen="queue"><span class="x-ico">▤</span> <span data-i18n="nav.queue">Queue &amp; Schedule</span><span class="x-badge-n" id="queue-count" hidden>0</span></button>
+        <button type="button" data-screen="accounts"><span class="x-ico">◉</span> <span data-i18n="nav.accounts">Accounts</span></button>
+        <button type="button" data-screen="templates"><span class="x-ico">◫</span> <span data-i18n="nav.templates">Templates</span></button>
+        <button type="button" data-screen="history"><span class="x-ico">↻</span> <span data-i18n="nav.history">History</span></button>
+        <button type="button" data-screen="settings"><span class="x-ico">⚙</span> <span data-i18n="nav.settings">Settings</span></button>
+      </nav>
+      <div class="x-accts" id="side-accts"></div>
+      <div class="x-side__credit" id="side-credit">Developed by <b>Rohit Sharma</b></div>
+    </aside>
+
+    <div class="x-main" id="x-main">
+      <div class="dpw-keepopen" id="dpw-keepopen" hidden role="status"></div>
+      <!-- DASHBOARD -->
+      <section class="x-screen" id="s-dashboard">
+        <div class="x-head">
+          <div><h2 id="dash-hello">Welcome</h2><p id="dash-sub"></p></div>
+          <div class="x-right"><button class="x-btn" type="button" id="dash-refresh">↻ Refresh views</button><button class="x-btn x-btn--grad" type="button" data-go="upload">+ <span data-i18n="nav.upload">New Upload</span></button></div>
+        </div>
+        <div class="x-grid4" id="dash-stats"></div>
+        <div class="x-card" style="margin-top:14px">
+          <div class="x-head" style="margin-bottom:12px"><div><h2 style="font:var(--type-body-strong)" data-i18n="recent">Recent uploads</h2></div><div class="x-right"><button class="x-btn" type="button" data-go="history">See all</button></div></div>
+          <div class="x-list" id="dash-recent"></div>
+        </div>
+      </section>
+
+      <!-- NEW UPLOAD -->
+      <section class="x-screen is-on" id="s-upload">
+        <div class="x-head">
+          <div><h2 data-i18n="nav.upload">New Upload</h2><p>Upload once and publish to both platforms.</p></div>
+          <div class="x-right"><select id="up-template" aria-label="Apply template" style="min-width:210px"></select></div>
+        </div>
+        <div class="x-grid2" style="grid-template-columns:repeat(auto-fit,minmax(380px,1fr))">
+          <div style="display:grid;gap:14px">
+            <div class="x-card">
+              <div class="x-drop" id="up-drop" tabindex="0" role="button">
+                <div class="x-dropico">↑</div>
+                <p style="font:var(--type-body-strong)">Drop a video here or <span style="color:#b9a6ff;text-decoration:underline">Browse</span></p>
+                <p class="x-tiny" style="margin-top:4px">MP4, MOV, MKV, WEBM, AVI</p>
+              </div>
+              <div class="x-row" id="up-file" style="margin-top:12px" hidden>
+                <span class="x-thumb" id="up-file-thumb" style="width:72px;height:72px"></span>
+                <div style="flex:1;min-width:0">
+                  <p class="x-rowtitle x-mono" style="font-size:var(--size-small);word-break:break-all" id="up-file-name"></p>
+                  <p class="x-tiny" id="up-file-meta"></p>
+                  <p style="margin-top:8px" id="up-file-badge"></p>
+                </div>
+                <button class="x-btn" type="button" id="up-file-remove" aria-label="Remove file">✕</button>
+              </div>
+            </div>
+            <div class="x-card" id="up-thumb-card" hidden>
+              <h3>Thumbnail</h3>
+              <p class="x-tiny" style="margin:2px 0 10px">Three frames were extracted from the video. Choose one, or use your own image.</p>
+              <div class="x-frames" id="up-frames"></div>
+            </div>
+            <div class="x-card" id="up-progress" hidden>
+              <h3 id="prog-title">Publishing…</h3>
+              <p class="x-tiny" id="prog-sub" style="margin:2px 0 14px">Upload in progress. Please keep this window open.</p>
+              <div style="display:grid;gap:14px">
+                <div id="prog-yt-wrap"><div class="x-progline"><span style="display:flex;gap:8px;align-items:center;font:var(--type-label)"><span class="x-badge-p x-badge-p--yt">YT</span><span id="prog-yt-label">YouTube</span></span><span class="x-mono x-tiny" id="prog-yt-pct">0%</span></div><div class="x-prog x-prog--yt"><i id="prog-yt-bar"></i></div><p class="x-tiny" id="prog-yt-note"></p></div>
+                <div id="prog-fb-wrap"><div class="x-progline"><span style="display:flex;gap:8px;align-items:center;font:var(--type-label)"><span class="x-badge-p x-badge-p--fb">FB</span><span id="prog-fb-label">Facebook</span></span><span class="x-mono x-tiny" id="prog-fb-pct">0%</span></div><div class="x-prog x-prog--fb"><i id="prog-fb-bar"></i></div><p class="x-tiny" id="prog-fb-note"></p></div>
+              </div>
+              <div id="prog-done" hidden style="margin-top:16px">
+                <p style="margin-bottom:12px" id="prog-chips"></p>
+                <div style="display:flex;gap:8px;flex-wrap:wrap" id="prog-actions"></div>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:grid;gap:14px;align-content:start">
+            <div class="x-card">
+              <h3 style="margin-bottom:6px" data-i18n="platforms">Platforms</h3>
+              <div class="x-grid2" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+                <div class="x-row" style="flex-direction:column;align-items:stretch;gap:8px">
+                  <label class="x-switch x-switch--yt"><input type="checkbox" id="up-yt-on" checked /><span class="x-track"></span><span class="x-badge-p x-badge-p--yt">YT</span> YouTube</label>
+                  <select id="up-yt-acct" aria-label="YouTube channel" hidden></select>
+                  <div class="x-pk-slot" id="up-yt-pick"></div>
+                </div>
+                <div class="x-row" style="flex-direction:column;align-items:stretch;gap:8px">
+                  <label class="x-switch x-switch--fb"><input type="checkbox" id="up-fb-on" checked /><span class="x-track"></span><span class="x-badge-p x-badge-p--fb">FB</span> Facebook</label>
+                  <select id="up-fb-acct" aria-label="Facebook Page" hidden></select>
+                  <div class="x-pk-slot" id="up-fb-pick"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="x-card">
+              <div class="x-tabs" role="tablist" id="up-tabs">
+                <button type="button" role="tab" data-tab="common" aria-selected="true">Common</button>
+                <button type="button" role="tab" data-tab="yt" aria-selected="false">YouTube</button>
+                <button type="button" role="tab" data-tab="fb" aria-selected="false">Facebook</button>
+              </div>
+              <div class="x-pane is-on" data-pane="common">
+                <div style="display:flex;justify-content:flex-end;margin-bottom:8px"><button class="x-btn x-btn--grad" type="button" id="up-ai" title="Add your AI key in Settings">✦ Write with AI</button></div>
+                <div class="x-field"><label for="f-title">Title</label><input type="text" id="f-title" maxlength="100" placeholder="Video title" /><span class="x-hint" id="f-title-count">0 / 100 characters</span></div>
+                <div class="x-field"><label for="f-desc">Description</label><textarea id="f-desc" placeholder="Describe your video…"></textarea></div>
+                <div class="x-field"><label>Tags / hashtags</label>
+                  <div class="x-taginput" id="f-tags"><input type="text" id="f-tag-input" placeholder="Type a tag and press Enter" /></div>
+                  <span class="x-hint">#hashtags are also added to the end of the description.</span>
+                </div>
+              </div>
+              <div class="x-pane" data-pane="yt">
+                <div class="x-field"><label>Privacy</label>
+                  <div class="x-tabs" style="margin:0" id="yt-privacy"><button type="button" class="x-seg" data-v="public">Public</button><button type="button" class="x-seg" data-v="unlisted">Unlisted</button><button type="button" class="x-seg" data-v="private">Private</button></div>
+                </div>
+                <div class="x-grid2" style="grid-template-columns:1fr 1fr;gap:10px">
+                  <div class="x-field"><label for="yt-cat">Category</label><select id="yt-cat"></select></div>
+                  <div class="x-field"><label for="yt-pl">Playlist</label><select id="yt-pl"><option value="">None</option></select></div>
+                </div>
+                <div class="x-field"><label>Made for kids?</label>
+                  <div class="x-tabs" style="margin:0" id="yt-kids"><button type="button" class="x-seg" data-v="yes">Yes</button><button type="button" class="x-seg" data-v="no" aria-selected="true">No</button></div>
+                </div>
+                <label class="x-switch"><input type="checkbox" id="yt-notify" checked /><span class="x-track"></span>Notify subscribers</label>
+              </div>
+              <div class="x-pane" data-pane="fb">
+                <div class="x-field"><label>Post as</label>
+                  <div class="x-tabs" style="margin:0" id="fb-type"><button type="button" class="x-seg" data-v="video" aria-selected="true">Video</button><button type="button" class="x-seg" data-v="reel">Reel</button></div>
+                  <span class="x-hint">Reel: vertical, 3 to 90 seconds.</span>
+                </div>
+                <div class="x-field"><label for="fb-cap">Caption override</label><textarea id="fb-cap" placeholder="Leave empty to use the Common description"></textarea><span class="x-hint">This caption is used on Facebook only.</span></div>
+              </div>
+            </div>
+
+            <div class="x-card">
+              <h3 style="margin-bottom:8px">Publish</h3>
+              <div class="x-tabs" id="up-when"><button type="button" class="x-seg" data-v="now" aria-selected="true">Publish now</button><button type="button" class="x-seg" data-v="later">Schedule</button></div>
+              <div id="up-sched" hidden>
+                <div class="x-field"><label for="f-when">Date and time <span class="x-tiny">(your PC's local time)</span></label><input type="datetime-local" id="f-when" /><span class="x-hint" id="f-when-hint">YouTube and Facebook will publish at this time, even if your PC is off.</span></div>
+                <p style="margin-bottom:14px"><span class="x-chip x-chip--ai" id="up-best">✦ Suggest best time</span></p>
+              </div>
+              <button class="x-btn x-btn--grad x-btn--big" type="button" id="up-publish">Publish to 2 platforms</button>
+              <button class="x-btn x-btn--big" type="button" id="up-draft" style="margin-top:8px;width:100%">💾 Save as Draft (publish later)</button>
+              <p class="x-err" id="up-error" hidden></p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+
+      <!-- BULK UPLOAD -->
+      <section class="x-screen" id="s-bulk">
+        <div class="x-head">
+          <div><h2 data-i18n="nav.bulk">Bulk Upload</h2><p>Upload many videos at once. Choose the channel / Page for each video.</p></div>
+          <div class="x-right"><select id="bk-template" aria-label="Apply template" style="min-width:210px"></select></div>
+        </div>
+        <div class="x-card">
+          <div class="x-drop" id="bk-drop" tabindex="0" role="button">
+            <div class="x-dropico">⇶</div>
+            <p style="font:var(--type-body-strong)">Drop multiple videos here or <span style="color:#b9a6ff;text-decoration:underline">Browse</span></p>
+            <p class="x-tiny" style="margin-top:4px">Add as many as you like (use Ctrl / Shift to select multiple)</p>
+          </div>
+        </div>
+
+        <div class="x-card" style="margin-top:14px">
+          <h3 style="margin-bottom:10px">Common settings for all videos</h3>
+          <div class="x-field"><label>Video type</label>
+            <div class="x-tabs" style="margin:0;max-width:420px" id="bk-kind"><button type="button" class="x-seg" data-v="music" aria-selected="true">🎵 Music video</button><button type="button" class="x-seg" data-v="general">Normal video</button></div>
+            <span class="x-hint">For music videos, AI writes a song-based title, description (with credits) and tags.</span>
+          </div>
+          <div class="x-grid2" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px">
+            <div class="x-field"><label>YouTube privacy</label>
+              <div class="x-tabs" style="margin:0" id="bk-privacy"><button type="button" class="x-seg" data-v="public">Public</button><button type="button" class="x-seg" data-v="unlisted">Unlisted</button><button type="button" class="x-seg" data-v="private">Private</button></div>
+            </div>
+            <div class="x-field"><label for="bk-cat">YouTube category</label><select id="bk-cat"></select></div>
+            <div class="x-field"><label>Made for kids?</label>
+              <div class="x-tabs" style="margin:0" id="bk-kids"><button type="button" class="x-seg" data-v="yes">Yes</button><button type="button" class="x-seg" data-v="no" aria-selected="true">No</button></div>
+            </div>
+            <div class="x-field"><label>&nbsp;</label><label class="x-switch"><input type="checkbox" id="bk-notify" checked /><span class="x-track"></span>Notify subscribers</label></div>
+          </div>
+          <div hidden>
+            <textarea id="bk-desc" hidden></textarea><input type="hidden" id="bk-tags" />
+          </div>
+          <div class="x-field" style="margin-bottom:6px"><label>Publish</label>
+            <div class="x-tabs" style="margin:0" id="bk-when"><button type="button" class="x-seg" data-v="now" aria-selected="true">Publish now</button><button type="button" class="x-seg" data-v="later">Schedule</button></div>
+          </div>
+          <div id="bk-sched" hidden class="x-grid2" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px">
+            <div class="x-field"><label for="bk-start">First video time <span class="x-tiny">(your PC's local time)</span></label><input type="datetime-local" id="bk-start" /></div>
+            <div class="x-field"><label for="bk-gap">Gap between videos</label><select id="bk-gap"><option value="0">All at the same time</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60" selected>1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option><option value="1440">1 day</option></select></div>
+          </div>
+        </div>
+
+        <div class="x-card" style="margin-top:14px">
+          <div class="x-head" style="margin-bottom:10px"><div><h3>Videos <span class="x-tiny" id="bk-count"></span></h3><p class="x-tiny">Use the top row (or a group) to set channels for all videos in one click, or choose per video.</p></div>
+            <div class="x-right"><button class="x-btn x-btn--sm x-btn--grad" type="button" id="bk-aiall">✦ Write all with AI</button><button class="x-btn x-btn--sm" type="button" id="bk-clear">Clear all</button></div></div>
+          <p class="x-tiny" style="margin:-4px 0 10px">Tip: enter the song name and singer in each video's Title box (e.g. "Tum Hi Ho - Arijit Singh"), and AI will write the full title, description and tags from it.</p>
+          <div class="x-bk-all" id="bk-all"></div>
+          <div class="x-list" id="bk-list" style="margin-top:10px"></div>
+        </div>
+
+        <div class="x-card x-bk-foot" style="margin-top:14px">
+          <div style="flex:1;min-width:240px"><p style="font:var(--type-body-strong)" id="bk-summary">No videos</p><p class="x-tiny" id="bk-quota"></p></div>
+          <button class="x-btn x-btn--big" type="button" id="bk-draft" style="max-width:260px">💾 Save all as Drafts</button>
+          <button class="x-btn x-btn--grad x-btn--big" type="button" id="bk-go" style="max-width:320px">Upload all</button>
+          <p class="x-err" id="bk-error" hidden style="flex-basis:100%"></p>
+        </div>
+      </section>
+
+      <!-- LIVE -->
+      <section class="x-screen" id="s-live">
+        <div class="x-head"><div><h2>Live</h2><p>Stream a recorded video LIVE on YouTube and Facebook. Keep the app open while the Live is running.</p></div></div>
+        <div class="x-card">
+          <div class="x-lv-pick">
+            <span class="x-thumb" id="lv-thumb"></span>
+            <div style="min-width:0;flex:1"><p style="font:var(--type-body-strong)" id="lv-name">No video selected</p><p class="x-tiny" id="lv-meta">MP4 / MOV / MKV</p></div>
+            <button class="x-btn" type="button" id="lv-pick">Choose video</button>
+          </div>
+          <div class="x-field" style="margin-top:12px"><label for="lv-title">Live title</label><input type="text" id="lv-title" maxlength="100" placeholder="e.g. Tum Hi Ho | Live Premiere 🔴"/></div>
+          <div class="x-field"><label for="lv-desc">Description</label><textarea id="lv-desc" placeholder="About the Live, credits, links…"></textarea></div>
+          <div class="x-grid2" style="grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px">
+            <div class="x-field"><label>YouTube privacy</label><div class="x-tabs" style="margin:0" id="lv-privacy"><button type="button" class="x-seg" data-v="public" aria-selected="true">Public</button><button type="button" class="x-seg" data-v="unlisted">Unlisted</button><button type="button" class="x-seg" data-v="private">Private</button></div></div>
+            <div class="x-field"><label for="lv-loop">Play video</label><select id="lv-loop"><option value="1">Once</option><option value="2">2 times</option><option value="3">3 times</option><option value="5">5 times</option><option value="10">10 times</option><option value="-1">Continuously (until you click Stop)</option></select></div>
+            <div class="x-field"><label>Made for kids?</label><div class="x-tabs" style="margin:0" id="lv-kids"><button type="button" class="x-seg" data-v="yes">Yes</button><button type="button" class="x-seg" data-v="no" aria-selected="true">No</button></div></div>
+          </div>
+          <div class="x-field"><label>Start</label><div class="x-tabs" style="margin:0;max-width:420px" id="lv-when"><button type="button" class="x-seg" data-v="now" aria-selected="true">Go live now</button><button type="button" class="x-seg" data-v="later">Schedule</button></div></div>
+          <div class="x-field" id="lv-sched" hidden><label for="lv-start">Live start time <span class="x-tiny">(your PC's local time; the app must stay open)</span></label><input type="datetime-local" id="lv-start"/></div>
+          <div class="x-field"><label>Go live on</label><div class="x-bk-chans" id="lv-chans"></div></div>
+          <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:8px">
+            <button class="x-btn x-btn--grad x-btn--big" type="button" id="lv-go" style="max-width:320px">🔴 Start Live</button>
+            <p class="x-err" id="lv-error" hidden></p>
+          </div>
+          <p class="x-tiny" style="margin-top:8px">Required: Live streaming must be enabled on each YouTube channel (YouTube Studio > Go Live; first-time activation takes up to 24 hours). Channels connected before Live support must be reconnected once in Accounts (Live permission).</p>
+        </div>
+        <div class="x-card" style="margin-top:14px"><h3 style="margin-bottom:10px">Lives</h3><div class="x-list" id="lv-list"></div></div>
+      </section>
+
+
+      <!-- COPYRIGHT -->
+      <section class="x-screen" id="s-copyright">
+        <div class="x-head">
+          <div><h2>Copyright</h2><p>Copyright claims for every channel, grouped by company. Copy the links and send them to the company.</p></div>
+          <div class="x-right x-cr-right">
+            <select id="cr-chan" aria-label="Channel filter" style="min-width:220px"><option value="">All channels</option></select>
+            <button class="x-btn x-btn--grad" type="button" id="cr-refresh">↻ Refresh claims</button>
+          </div>
+        </div>
+        <div class="x-cr-tools">
+          <button class="x-btn x-btn--sm" type="button" id="cr-add">+ Add claim</button>
+          <button class="x-btn x-btn--sm" type="button" id="cr-paste">⎘ Paste</button>
+          <button class="x-btn x-btn--sm" type="button" id="cr-login" title="One-time: install the DualPost Helper extension in Chrome">⚙ Chrome extension setup</button>
+          <span class="x-tiny">Claims are read from YouTube Studio in your normal Chrome (via the DualPost Helper extension). No separate login needed.</span>
+        </div>
+        <div class="x-card x-cr-prog" id="cr-prog" hidden><span class="x-spin"></span><span id="cr-prog-text">Starting…</span></div>
+        <p class="x-err" id="cr-errors" hidden></p>
+        <div class="x-grid4" id="cr-stats" style="margin-top:14px"></div>
+        <div class="x-cr-grid">
+          <div class="x-card"><h3 class="x-cr-h">Claim company</h3><div class="x-cr-cmps" id="cr-companies"></div></div>
+          <div class="x-card" style="min-width:0">
+            <div class="x-head" style="margin-bottom:10px"><div><h2 style="font:var(--type-body-strong)" id="cr-title">All companies</h2><p class="x-tiny" id="cr-sub"></p></div>
+              <div class="x-right x-cr-right"><button class="x-btn" type="button" id="cr-copyall">⧉ Copy all links</button><button class="x-btn x-btn--grad" type="button" id="cr-email">✉ Send email</button><button class="x-btn" type="button" id="cr-delrel" hidden>🗑 Delete all released</button></div></div>
+            <div class="x-cr-tabs" id="cr-tabs"></div>
+            <div class="x-scroll"><table class="x-table"><thead><tr><th>Video</th><th>Channel</th><th>Song / claim</th><th>Status</th><th>Link</th><th></th></tr></thead><tbody id="cr-body"></tbody></table></div>
+            <p class="x-tiny" id="cr-foot" style="margin-top:10px"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- DRAFTS -->
+      <section class="x-screen" id="s-drafts">
+        <div class="x-head">
+          <div><h2>Drafts</h2><p>Saved in the app only. Nothing is uploaded until you press Publish. Everything for each video is right here.</p></div>
+          <div class="x-right"><button class="x-btn x-btn--grad" type="button" id="dr-add">+ Add videos</button></div>
+        </div>
+        <div class="x-dr-bar" id="dr-bar"></div>
+        <div id="dr-list"></div>
+      </section>
+
+      <!-- QUEUE -->
+      <section class="x-screen" id="s-queue">
+        <div class="x-head">
+          <div><h2 data-i18n="nav.queue">Queue &amp; Schedule</h2><p id="q-week-label"></p></div>
+          <div class="x-right"><button class="x-btn" type="button" id="q-prev">‹ Prev</button><button class="x-btn" type="button" id="q-today">Today</button><button class="x-btn" type="button" id="q-next">Next ›</button></div>
+        </div>
+        <div class="x-card"><div class="x-cal" id="q-cal"></div></div>
+        <div class="x-card" style="margin-top:14px">
+          <h3 style="margin-bottom:10px">Queue</h3>
+          <div class="x-list" id="q-list"></div>
+        </div>
+      </section>
+
+      <!-- ACCOUNTS -->
+      <section class="x-screen" id="s-accounts">
+        <div class="x-head"><div><h2 data-i18n="nav.accounts">Accounts</h2><p>Connect once and stay linked.</p></div></div>
+        <div class="x-acct-tools" hidden><input type="search" id="acct-q" placeholder="Search connected channels / Pages…" autocomplete="off"/></div>
+        <div class="x-grid2" id="acct-grid"></div>
+        <div class="x-card" id="acct-groups" style="margin-top:14px"></div>
+        <p class="x-note" style="margin-top:14px">Sign-in happens on the official Google/Facebook page. Your password is never stored in this app; only a short-lived access token is kept in this browser (web test version).</p>
+      </section>
+
+      <!-- TEMPLATES -->
+      <section class="x-screen" id="s-templates">
+        <div class="x-head"><div><h2 data-i18n="nav.templates">Templates</h2><p>Save footers, hashtags, privacy and playlists so you don't have to retype them.</p></div>
+          <div class="x-right"><button class="x-btn x-btn--grad" type="button" id="tpl-new">+ New template</button></div></div>
+        <div class="x-grid3" id="tpl-grid"></div>
+      </section>
+
+      <!-- HISTORY -->
+      <section class="x-screen" id="s-history">
+        <div class="x-head"><div><h2 data-i18n="nav.history">History</h2><p>All uploads, links and views.</p></div>
+          <div class="x-right"><button class="x-btn" type="button" id="h-refresh">↻ Refresh views</button></div></div>
+        <div class="x-filter">
+          <input type="search" id="h-search" placeholder="Search by title…" />
+          <select id="h-status"><option value="">All status</option><option value="done">Published</option><option value="scheduled">Scheduled</option><option value="partial">Partial</option><option value="failed">Failed</option></select>
+          <select id="h-plat"><option value="">All platforms</option><option value="yt">YouTube</option><option value="fb">Facebook</option></select>
+        </div>
+        <div class="x-card x-scroll"><table class="x-table"><thead><tr><th>Video</th><th>Platforms</th><th>Date</th><th>YT views</th><th>FB views</th><th>Status</th><th>Links</th></tr></thead><tbody id="h-body"></tbody></table></div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section class="x-screen" id="s-settings">
+        <div class="x-head"><div><h2 data-i18n="nav.settings">Settings</h2><p>Changes are saved automatically.</p></div></div>
+        <div class="x-card" id="set-card"></div>
+      </section>
+    </div>
+  </div>
+  <div class="x-foot"><span id="foot-left">Ready</span><span id="foot-right"></span></div>
+</div>
+<div class="x-toasts" id="toasts"></div>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="config.js"></script>
+<script src="dp-web.js"></script>
+<script src="crtext.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+/* DualPost Studio Web (Test): small additions on top of the desktop styles */
+.dpw-banner { height: 26px; line-height: 26px; text-align: center; font: 600 12px/26px system-ui, sans-serif; letter-spacing: .06em; color: #1a1300; background: #ffcc33; }
+.x-app { height: calc(100vh - 26px); height: calc(100dvh - 26px); }
+.x-title { padding: 0 14px; -webkit-app-region: no-drag; }
+.dpw-menu { display: none; background: none; border: 0; color: #f5f5f7; font-size: 22px; min-width: 44px; min-height: 40px; cursor: pointer; }
+.dpw-keepopen { position: sticky; top: 0; z-index: 20; margin: -4px 0 12px; padding: 10px 14px; border-radius: 10px; background: #3a2a00; border: 1px solid #ffcc33; color: #ffe08a; font-weight: 600; }
+.dpw-keepopen[hidden] { display: none; }
+.dpw-reconnect { position: fixed; left: 50%; transform: translateX(-50%); bottom: 18px; z-index: 1000; display: grid; gap: 8px; width: min(560px, calc(100vw - 24px)); }
+.dpw-rc-item { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 12px; background: #2a1d1d; border: 1px solid #ff6b6b; color: #fff; box-shadow: 0 8px 30px #0008; }
+.dpw-rc-item span { flex: 1; min-width: 0; }
+.x-nav button.dpw-desk { opacity: .45; cursor: not-allowed; flex-wrap: wrap; }
+.dpw-deskonly { font-size: 10px; color: #c7c7cc; margin-left: auto; padding: 1px 6px; border: 1px solid #ffffff30; border-radius: 6px; }
+.dpw-reattach { margin: 4px 0; border-color: #ffcc33 !important; color: #ffe08a !important; }
+
+@media (max-width: 860px) {
+  .dpw-menu { display: inline-block; }
+  .x-body { display: block !important; position: relative; height: 100%; }
+  .x-side { position: absolute; z-index: 50; top: 0; left: 0; bottom: 0; width: 260px; max-width: 85vw; transform: translateX(-105%); transition: transform .2s ease; box-shadow: 6px 0 30px #000a; }
+  .dpw-side-open .x-side { transform: none; }
+  .x-main { padding: 12px !important; }
+  .x-head { flex-wrap: wrap; gap: 8px; }
+  .x-head .x-right { flex-wrap: wrap; }
+  .x-grid2, .x-grid3, .x-grid4 { grid-template-columns: minmax(0, 1fr) !important; }
+  .x-dr { grid-template-columns: minmax(0, 1fr) !important; }
+  .x-bk-row { grid-template-columns: minmax(0, 1fr) !important; }
+  .x-cal { overflow-x: auto; }
+  .x-set { flex-wrap: wrap; }
+  .x-set__c { min-width: 0 !important; width: 100%; }
+  .x-modal { width: calc(100vw - 20px) !important; max-width: none; }
+  .x-foot { font-size: 11px; }
+}
