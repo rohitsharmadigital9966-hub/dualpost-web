@@ -29,3 +29,13 @@
   .x-modal { width: calc(100vw - 20px) !important; max-width: none; }
   .x-foot { font-size: 11px; }
 }
+
+/* Copyright: Chrome extension setup / connected card */
+.dpw-ext { margin-top: 12px; padding: 12px 14px; display: block; }
+.dpw-ext--ok { border-color: #34c75966 !important; }
+.dpw-ext--ok > b:first-child, .dpw-ext--ok .dpw-ext-h b { color: #5ee08a; }
+.dpw-ext--warn { border-color: #ffcc3399 !important; }
+.dpw-ext-h { display: flex; align-items: center; gap: 10px; justify-content: space-between; margin-bottom: 6px; }
+.dpw-ext-steps { margin: 8px 0 8px 18px; line-height: 1.9; }
+.dpw-ext-steps code { padding: 1px 5px; border-radius: 5px; background: #ffffff14; }
+.dpw-ext .x-tiny { line-height: 1.5; }

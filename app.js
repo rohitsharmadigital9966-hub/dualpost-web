@@ -1800,6 +1800,7 @@
     };
   }));
   $('cr-login').addEventListener('click', async () => {
+    if (dp.web) { try { await dp.call('copyright:extSetup'); } catch (e) { showError(e); } return; }
     try {
       const r = await dp.call('copyright:extSetup');
       modal(`<h3>Chrome extension setup (one-time)</h3>

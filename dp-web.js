@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '1.6.3-web';
+  const VERSION = '1.6.4-web';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -653,6 +653,215 @@
     return parseAiJson(j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content);
   }
 
+  // ---------- Copyright claims (YouTube Studio via the "DualPost Studio Helper" Chrome extension, v1.3.0+) ----------
+  // The page talks to the extension directly (chrome.runtime.sendMessage + externally_connectable); no local server.
+  // The extension runs the same commands as for the desktop bridge (nav / href / cfg / call / dom / next) in a minimized
+  // Studio tab of the user's normal, signed-in Chrome. Claims are kept in localStorage ('dpw.copyright').
+  const C = window.DPCopyright;
+  const EXT_ID = CFG.extensionId || '';
+  const EXT_MIN = '1.3.0';
+  const STUDIO = 'https://studio.youtube.com';
+  const MSG_NO_EXT = 'The DualPost Studio Helper Chrome extension is not connected. Install it from the setup card on the Copyright screen (one-time), then click "Refresh claims".';
+  const MSG_NOT_IN_CHROME = 'This channel could not be opened in your Chrome. Sign in to YouTube in Chrome with the Google account that owns this channel, then refresh.';
+  const crStore = new C.CopyrightStore({ load: () => ls.get('copyright', null), save: (d) => ls.set('copyright', d) });
+  let crRunning = false; let extState = { ok: false, checked: false, version: '', error: '' };
+  const verLt = (a, b) => { const p = (s) => String(s || '0').split('.').map(Number); const x = p(a), y = p(b); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; };
+  function extApi() { try { return window.chrome && window.chrome.runtime && typeof window.chrome.runtime.sendMessage === 'function' ? window.chrome.runtime : null; } catch (_) { return null; } }
+  function extSend(msg, ms = 40000) {
+    const rt = extApi();
+    if (!rt || !EXT_ID) return Promise.reject(AppError(MSG_NO_EXT, 'NO_EXTENSION'));
+    return new Promise((resolve, reject) => {
+      let done = false; const fin = (f, v) => { if (done) return; done = true; clearTimeout(t); f(v); };
+      const t = setTimeout(() => fin(reject, msg.op === 'hello' ? AppError(MSG_NO_EXT, 'NO_EXTENSION') : new C.CrError(C.MSG.timeout, 'TIMEOUT')), ms);
+      try {
+        rt.sendMessage(EXT_ID, msg, (resp) => {
+          let le = null; try { le = rt.lastError; } catch (_) {}
+          if (le || resp === undefined) return fin(reject, AppError(MSG_NO_EXT, 'NO_EXTENSION'));
+          if (resp && resp.ok) fin(resolve, resp.value); else fin(reject, AppError(String((resp && resp.error) || 'Extension error'), 'EXT_ERROR'));
+        });
+      } catch (e) { fin(reject, AppError(MSG_NO_EXT, 'NO_EXTENSION')); }
+    });
+  }
+  async function extCheck() {
+    try {
+      const v = await extSend({ op: 'hello' }, 4000);
+      extState = { ok: true, checked: true, version: (v && v.version) || '', error: '' };
+      if (verLt(extState.version, EXT_MIN)) extState = { ok: false, checked: true, version: extState.version, error: `Old extension version ${extState.version}. Please install version ${EXT_MIN} (download below) and remove the old one.` };
+    } catch (e) { extState = { ok: false, checked: true, version: '', error: e.message }; }
+    renderExtCard(); return extState;
+  }
+  const extCmd = (op, args = {}, ms = 40000) => extSend({ op, ...args }, ms);
+
+  async function readChannel(channel, onStep) {
+    const isLogin = (u) => /^https:\/\/accounts\.google\.com\//.test(u || '') && !/passive=|CheckCookie|SetSID|CheckConnection/i.test(u || '');
+    let lastUrl = ''; let sawLogin = false;
+    for (const au of [null, 0, 1, 2, 3, 4]) {
+      const url = `${STUDIO}/channel/${channel.id}/videos` + (au === null ? '' : `?authuser=${au}`);
+      try { await extCmd('nav', { url }, 60000); } catch (_) {}
+      let cfg = null; let loginSince = 0; const end = Date.now() + 40000;
+      while (Date.now() < end) {
+        const u = await extCmd('href', {}, 10000).catch(() => ''); lastUrl = u;
+        if (/^https:\/\/studio\.youtube\.com\//.test(u)) { cfg = await extCmd('cfg', {}, 10000).catch(() => null); if (cfg && cfg.key) break; loginSince = 0; }
+        else if (isLogin(u)) {
+          if (!loginSince) loginSince = Date.now();
+          if (Date.now() - loginSince > 5000 && await extCmd('loginForm', {}, 8000).catch(() => false)) { sawLogin = true; break; }
+        }
+        else if (!u || /^(chrome-error|about:)/.test(u)) { if (Date.now() > end - 30000) break; }
+        await sleep(800);
+      }
+      // Google sign-in page for the default account = Chrome is not signed in to Google at all: stop (no other authuser can work).
+      if (sawLogin && au === null) throw new C.CrError(C.MSG.login, 'STUDIO_LOGIN');
+      if (!cfg || !cfg.key) continue;
+      if (cfg.ch && cfg.ch !== channel.id) continue;
+      const call = (ep, body) => extCmd('call', { ep, body, key: cfg.key }, 40000).then((r) => r || { status: 0 }).catch((e) => ({ status: 0, error: String(e && e.message) }));
+      try {
+        const res = await C.fetchChannelClaims(call, cfg, channel, onStep, { pick: (vids) => pickByNotices(channel, au, vids, onStep) });
+        return { key: 'chrome', claims: res.claims, via: 'api' };
+      } catch (e) {
+        if (e.code === 'STUDIO_LOGIN') throw new C.CrError(MSG_NOT_IN_CHROME, 'STUDIO_LOGIN');
+        onStep && onStep({ phase: 'dom' });
+        const claims = await domFallback(channel, au).catch(() => []);
+        if (claims.length) return { key: 'chrome', claims, via: 'dom' };
+        throw new C.CrError(C.MSG.changed, 'STUDIO_CHANGED');
+      }
+    }
+    throw new C.CrError(MSG_NOT_IN_CHROME + (lastUrl ? ` [${String(lastUrl).slice(0, 80)}]` : ''), sawLogin ? 'STUDIO_LOGIN' : 'NO_ACCESS');
+  }
+  async function pickByNotices(channel, au, videos, onStep) {
+    onStep && onStep({ phase: 'notices' });
+    const rows = await scanRows(channel, au, 40);
+    if (!rows.length) return null;
+    const cells = rows.filter((r) => r.hasCell); const src = cells.length ? cells : rows;
+    const ids = new Set(src.filter((r) => C.NOTICE_RE.test(r.restriction || '')).map((r) => r.videoId));
+    if (!cells.length && !ids.size) return null;
+    return videos.filter((v) => ids.has(v.videoId));
+  }
+  async function scanRows(channel, au, maxPages) {
+    await extCmd('nav', { url: `${STUDIO}/channel/${channel.id}/videos/upload` + (au === null ? '' : `?authuser=${au}`) }, 60000);
+    let rows = []; for (let k = 0; k < 12 && !rows.length; k++) { await sleep(1000); rows = await extCmd('dom', {}, 10000).catch(() => []) || []; }
+    const all = [...rows];
+    for (let page = 1; page < maxPages && rows.length; page++) {
+      const moved = await extCmd('next', {}, 10000).catch(() => false);
+      if (!moved) break; await sleep(2500);
+      rows = await extCmd('dom', {}, 10000).catch(() => []) || []; all.push(...rows);
+    }
+    const seen = new Set(); return all.filter((r) => r && r.videoId && !seen.has(r.videoId) && seen.add(r.videoId));
+  }
+  async function domFallback(channel, au) {
+    await extCmd('nav', { url: `${STUDIO}/channel/${channel.id}/videos/upload` + (au === null ? '' : `?authuser=${au}`) }, 60000);
+    await sleep(4000);
+    const all = [];
+    for (let page = 0; page < 10; page++) {
+      const rows = await extCmd('dom', {}, 10000).catch(() => []);
+      all.push(...(rows || []));
+      const moved = await extCmd('next', {}, 10000).catch(() => false);
+      if (!moved) break; await sleep(2500);
+    }
+    return C.parseDomRows(all, channel);
+  }
+  async function refreshClaims(ids) {
+    if (crRunning) throw AppError('A claims refresh is already running.', 'BUSY');
+    const all = accountsList().youtube;
+    const targets = ids && ids.length ? all.filter((c) => ids.includes(c.id)) : all;
+    if (!targets.length) throw AppError('No YouTube channel connected. Go to Accounts and click Connect YouTube.', 'NOT_CONNECTED');
+    const st = await extCheck();
+    if (!st.ok) { showExtCard(true); throw AppError(st.error || MSG_NO_EXT, 'NO_EXTENSION'); }
+    crRunning = true; const errors = []; const n = targets.length;
+    const prog = (p) => emit('copyright:progress', p);
+    try {
+      for (let i = 0; i < n; i++) {
+        const ch = { id: targets[i].id, name: targets[i].title };
+        const base = `Checking ${ch.name}… ${i + 1}/${n}`;
+        prog({ running: true, i: i + 1, n, channel: ch.name, text: base });
+        try {
+          const r = await readChannel(ch, (s) => {
+            const extra = s.phase === 'videos' ? ` · ${s.found} videos found` : s.phase === 'claims' ? ` · video ${s.index}/${s.total}` : s.phase === 'dom' ? ' · Reading from the Studio page' : s.phase === 'notices' ? ' · Finding videos with notices' : s.phase === 'filtered' ? ` · ${s.total}/${s.all} videos have notices` : '';
+            prog({ running: true, i: i + 1, n, channel: ch.name, text: base + extra });
+          });
+          crStore.applyRefresh({ ...ch, studioKey: r.key }, r.claims);
+          if (r.via === 'dom') errors.push(`${ch.name}: company names were not available (read from the Studio page). Check the company in Studio and add it manually.`);
+        } catch (e) {
+          const m = (e && (e.userMessage || e.message)) || 'Unknown error';
+          crStore.setChannelError(ch, m); errors.push(`${ch.name}: ${m}`);
+          if (e && e.code === 'NO_EXTENSION') { extState = { ...extState, ok: false, error: m }; renderExtCard(); break; }
+        }
+        emit('copyright:update', crStore.view());
+      }
+    } finally {
+      extCmd('bye', {}, 5000).catch(() => {});
+      crRunning = false; prog({ running: false });
+    }
+    return { ...crStore.view(), errors };
+  }
+  function openGmail({ to, subject, body }) {
+    const enc = encodeURIComponent; let b = String(body || '');
+    const mk = (bb) => `https://mail.google.com/mail/?view=cm&fs=1&to=${enc(to || '')}&su=${enc(subject || '')}&body=${enc(bb)}`;
+    let url = mk(b); let cut = false;
+    while (url.length > 7500 && b.length > 200) { b = b.slice(0, Math.floor(b.length * 0.8)); cut = true; url = mk(b + '\n\n[...the full message is on your clipboard; paste it here]'); }
+    H['clipboard:write'](String(body || '')).catch(() => {});
+    const w = window.open(url, '_blank');
+    if (!w) throw AppError('The browser blocked the Gmail tab (pop-up blocker). Allow pop-ups for this site and click again. The message is on your clipboard.', 'POPUP_BLOCKED');
+    try { w.opener = null; } catch (_) {}
+    return { cut };
+  }
+  const CRH = {
+    'copyright:get': () => ({ ...crStore.view(), running: crRunning, ext: { ...extState } }),
+    'copyright:refresh': (ids) => refreshClaims(ids),
+    'copyright:addManual': (input) => { const c = crStore.addManual(input || {}); emit('copyright:update', crStore.view()); return c; },
+    'copyright:importPaste': (textIn, channel) => { const r = crStore.importPaste(textIn, channel); emit('copyright:update', crStore.view()); return r; },
+    'copyright:toggleReleased': (key) => { const c = crStore.toggleReleased(key); emit('copyright:update', crStore.view()); return c; },
+    'copyright:removeReleased': (keys) => { const n = crStore.removeReleased(keys); emit('copyright:update', crStore.view()); return n; },
+    'copyright:setEmail': (company, email) => { crStore.setEmail(company, email); return true; },
+    'copyright:gmail': (o) => openGmail(o || {}),
+    'copyright:remove': (key) => { crStore.remove(key); emit('copyright:update', crStore.view()); return true; },
+    'copyright:extSetup': () => { showExtCard(true); return extCheck(); },
+    'copyright:extStatus': () => extCheck(),
+  };
+
+  // Setup card / "Extension connected ✓" on the Copyright screen (Hinglish + English).
+  let extCardForced = false;
+  function showExtCard(force) { extCardForced = !!force || extCardForced; renderExtCard(); const el = document.getElementById('dpw-ext'); if (el && force) el.scrollIntoView({ block: 'nearest' }); }
+  function renderExtCard() {
+    const scr = document.getElementById('s-copyright'); if (!scr) return;
+    let el = document.getElementById('dpw-ext');
+    if (!el) {
+      el = document.createElement('div'); el.id = 'dpw-ext'; el.className = 'x-card dpw-ext';
+      const tools = scr.querySelector('.x-cr-tools'); if (tools) tools.insertAdjacentElement('afterend', el); else scr.prepend(el);
+      el.addEventListener('click', (e) => {
+        if (e.target.closest('[data-extcheck]')) { el.querySelector('[data-extcheck]').disabled = true; extCheck().then((s) => emit('toast', { text: s.ok ? 'Extension connected ✓' : 'Extension not found yet. Follow the steps, then click "Check again".', type: s.ok ? 'ok' : 'error' })); }
+        if (e.target.closest('[data-exthide]')) { extCardForced = false; el.dataset.collapsed = '1'; renderExtCard(); }
+        if (e.target.closest('[data-extshow]')) { el.dataset.collapsed = ''; extCardForced = true; renderExtCard(); }
+      });
+    }
+    if (!extState.checked) { el.className = 'x-card dpw-ext'; el.innerHTML = '<span class="x-spin"></span> Checking for the DualPost Helper extension…'; return; }
+    if (extState.ok && !extCardForced) {
+      el.className = 'x-card dpw-ext dpw-ext--ok';
+      el.innerHTML = `<b>Extension connected ✓</b> <span class="x-tiny">DualPost Studio Helper v${esc(extState.version)} · "Refresh claims" reads Studio in your Chrome (YouTube must be signed in there).</span> <button type="button" class="x-btn x-btn--sm" data-extshow>Setup steps</button>`;
+      return;
+    }
+    if (el.dataset.collapsed === '1' && !extState.ok) {
+      el.className = 'x-card dpw-ext dpw-ext--warn';
+      el.innerHTML = `<b>Chrome extension not connected.</b> <span class="x-tiny">Manual add / Paste still work.</span> <button type="button" class="x-btn x-btn--sm" data-extshow>Show setup</button> <button type="button" class="x-btn x-btn--sm" data-extcheck>Check again</button>`;
+      return;
+    }
+    const chrome = !!extApi() || /Chrome\//.test(navigator.userAgent);
+    el.className = 'x-card dpw-ext' + (extState.ok ? ' dpw-ext--ok' : ' dpw-ext--warn');
+    el.innerHTML = `<div class="dpw-ext-h"><b>${extState.ok ? 'Extension connected ✓' : 'Chrome extension setup (one-time) · Ek baar ka setup'}</b>${extState.ok ? '' : ' <button type="button" class="x-btn x-btn--sm" data-exthide>Hide</button>'}</div>
+      <p class="x-tiny">Claims "Refresh" ke liye <b>DualPost Studio Helper</b> extension chahiye. Ye aapke normal Chrome me, jahan YouTube already signed in hai, YouTube Studio se claims padhta hai. Koi password ya cookie bahar nahi jaata.<br>To read claims, install the <b>DualPost Studio Helper</b> extension in the Chrome where YouTube is signed in. Nothing leaves your computer.${chrome ? '' : '<br><b>Use Google Chrome (or Edge/Brave) on a computer; this does not work on phones or Firefox/Safari.</b>'}</p>
+      <ol class="dpw-ext-steps">
+        <li><a class="x-btn x-btn--sm x-btn--grad" href="dualpost-helper-extension.zip" download>⬇ Download extension (ZIP)</a> · ZIP download karo.</li>
+        <li>ZIP ko <b>Extract / Unzip</b> karo (right-click → Extract All). A folder <code>dualpost-helper-extension</code> banega. · Extract the ZIP.</li>
+        <li>Chrome me naya tab kholo aur type karo: <code style="user-select:all">chrome://extensions</code> · Open chrome://extensions.</li>
+        <li>Upar right me <b>Developer mode</b> ON karo. · Turn on Developer mode (top right).</li>
+        <li><b>Load unpacked</b> dabao aur extracted <code>dualpost-helper-extension</code> folder select karo (jisme <code>manifest.json</code> hai). · Click Load unpacked and select that folder.</li>
+        <li>Is page ko <b>refresh</b> karo (F5), phir "Check again" dabao. · Refresh this page, then click Check again.</li>
+      </ol>
+      ${extState.error && !extState.ok && /Old extension/.test(extState.error) ? `<p class="x-err">${esc(extState.error)}</p>` : ''}
+      <div class="x-actions" style="justify-content:flex-start"><button type="button" class="x-btn x-btn--sm" data-extcheck>↻ Check again</button>${extState.ok ? ' <button type="button" class="x-btn x-btn--sm" data-exthide>Hide steps</button>' : ''}</div>
+      <p class="x-tiny">Manual "+ Add claim" aur "Paste" bina extension ke bhi kaam karte hain. · Manual add and Paste work without the extension.</p>`;
+  }
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
   // ---------- IPC table ----------
   const H = {
     'app:info': () => ({ version: VERSION, platform: 'web', userData: 'This browser (local storage on this device)', encryption: false }),
@@ -702,7 +911,7 @@
     'ai:status': () => ({ enabled: !!(store.settings.ai && store.settings.ai.apiKey) }),
     'ai:generate': (input) => aiGenerate(input || {}),
     'live:list': () => [], 'live:create': () => { throw DESKTOP_ONLY('Live'); }, 'live:stop': () => null, 'live:remove': () => null,
-    'copyright:get': () => ({ claims: [], channels: {}, emails: {}, running: false }),
+    ...CRH,
     'remote:state': () => null,
     'shell:open': (url) => { if (!/^https:\/\//.test(url)) throw AppError('Invalid link'); window.open(url, '_blank', 'noopener'); return true; },
     'shell:showFile': () => null,
@@ -718,7 +927,6 @@
     call: async (channel, ...args) => {
       await ready;
       let fn = H[channel];
-      if (!fn && /^copyright:/.test(channel)) fn = () => { throw DESKTOP_ONLY('Copyright claims'); };
       if (!fn) throw AppError('Not available in the web test version: ' + channel, 'UNSUPPORTED');
       try { return clone(await fn(...clone(args))); }
       catch (e) { const err = e instanceof Error ? e : new Error(String(e)); if (!err.code) err.code = 'ERROR'; throw err; }
@@ -732,7 +940,7 @@
   // web chrome: banner, keep-open warning, mobile menu, desktop-only nav items
   document.addEventListener('DOMContentLoaded', () => {
     document.title = 'DualPost Studio Web (Test)';
-    for (const s of ['live', 'copyright']) {
+    for (const s of ['live']) {
       const b = document.querySelector(`#x-nav button[data-screen="${s}"]`);
       if (b) { b.disabled = true; b.classList.add('dpw-desk'); b.title = 'Desktop app only'; b.insertAdjacentHTML('beforeend', '<span class="dpw-deskonly">Desktop app only</span>'); }
     }
@@ -744,5 +952,9 @@
     }
     updateKeepOpen();
     loadGis().catch(() => {});
+    // Copyright: show the extension state card; check the extension whenever the Copyright screen opens.
+    renderExtCard(); extCheck().catch(() => {});
+    const crNav = document.querySelector('#x-nav button[data-screen="copyright"]');
+    if (crNav) crNav.addEventListener('click', () => { extCheck().catch(() => {}); });
   });
 })();
