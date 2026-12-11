@@ -1,4 +1,4 @@
-// DualPost Studio Helper 1.5.4: YouTube Studio steps that have no public API (end screen, cards, community post).
+// DualPost Studio Helper 1.5.5: YouTube Studio steps that have no public API (end screen, cards, community post).
 // Loaded by sw.js (importScripts). Everything runs in a minimized tab of the user's own signed-in Chrome; nothing leaves the PC.
 // The page sends { op|type: 'studio-endscreen' | 'studio-cards' | 'studio-community', channelId, videoId, config }.
 // Reply: { ok: true } | { ok: false, processing: true } | { ok: false, error, step, retry? }.
@@ -7,7 +7,13 @@ const SD_OPS = new Set(['studio-endscreen', 'studio-cards', 'studio-rights', 'st
 let sdWin = null; let sdTab = null; let sdIdle = null; let sdChain = Promise.resolve();
 async function sdTabId() {
   if (sdTab != null) { try { await chrome.tabs.get(sdTab); return sdTab; } catch (_) { sdTab = null; sdWin = null; } }
-  const w = await chrome.windows.create({ url: 'about:blank', type: 'normal', state: 'normal', focused: true, width: 1280, height: 860, left: 20, top: 20 });
+  // 1.5.5: background window. Never takes focus; parked almost fully off the right edge of the user's screen, so their work is not
+  // disturbed. It is not minimized (Chrome stops rendering minimized windows), and focus is emulated through the debugger instead.
+  let left = 20, top = 20;
+  try { const lf = await chrome.windows.getLastFocused(); if (lf && lf.width) { left = (lf.left || 0) + lf.width - 60; top = (lf.top || 0) + 40; } } catch (_) {}
+  let w;
+  try { w = await chrome.windows.create({ url: 'about:blank', type: 'normal', state: 'normal', focused: false, width: 1280, height: 860, left, top }); }
+  catch (_) { w = await chrome.windows.create({ url: 'about:blank', type: 'normal', state: 'normal', focused: false, width: 1280, height: 860 }); }
   sdWin = w.id; sdTab = w.tabs[0].id;
   try { await chrome.storage.session.set({ sdWin }); } catch (_) {}
   return sdTab;
@@ -24,22 +30,24 @@ async function sdAuGet(ch) { try { const { sdAu } = await chrome.storage.local.g
 async function sdAuSet(ch, au) { try { const { sdAu } = await chrome.storage.local.get('sdAu'); await chrome.storage.local.set({ sdAu: { ...(sdAu || {}), [ch]: au } }); } catch (_) {} }
 let sdCtx = null; // last opened channel { channelId, au, cfg, at } so back-to-back steps skip re-opening it
 let sdPrevWin = null;
-async function sdFocus() { try { const lf = await chrome.windows.getLastFocused(); if (lf && lf.id !== sdWin) sdPrevWin = lf.id; } catch (_) {} if (sdWin != null) await chrome.windows.update(sdWin, { focused: true, state: 'normal' }).catch(() => {}); }
-async function sdBlur() { sdDetach(); if (sdWin != null) await chrome.windows.update(sdWin, { state: 'minimized' }).catch(() => {}); if (sdPrevWin != null) chrome.windows.update(sdPrevWin, { focused: true }).catch(() => {}); }
+async function sdFocus() { if (sdWin != null) { const w = await chrome.windows.get(sdWin).catch(() => null); if (w && w.state === 'minimized') await chrome.windows.update(sdWin, { state: 'normal', focused: false }).catch(() => {}); } if (sdTab != null) await sdEmuFocus(sdTab).catch(() => {}); }
+async function sdBlur() { sdDetach(); }
+// 1.5.5: Studio thinks its tab is focused (menus, chip fields) although the window stays in the background
+async function sdEmuFocus(tabId) { const t = { tabId }; if (!sdDbg.has(tabId)) { await chrome.debugger.attach(t, '1.3'); sdDbg.add(tabId); } await chrome.debugger.sendCommand(t, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {}); }
 // trusted clicks (chrome.debugger): Studio ignores some synthetic clicks; the page asks via a tiny relay in the isolated world
 const sdDbg = new Set();
 function sdDetach() { for (const id of sdDbg) chrome.debugger.detach({ tabId: id }).catch(() => {}); sdDbg.clear(); }
 if (chrome.debugger) chrome.debugger.onDetach.addListener((src) => { if (src && src.tabId != null) sdDbg.delete(src.tabId); });
 async function sdTrustedClick(tabId, x, y) {
   const t = { tabId };
-  if (!sdDbg.has(tabId)) { await chrome.debugger.attach(t, '1.3'); sdDbg.add(tabId); }
+  if (!sdDbg.has(tabId)) { await chrome.debugger.attach(t, '1.3'); sdDbg.add(tabId); await chrome.debugger.sendCommand(t, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {}); }
   const m = (type, extra) => chrome.debugger.sendCommand(t, 'Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1, ...(extra || {}) });
   await m('mouseMoved', { button: 'none', clickCount: 0 }); await m('mousePressed'); await m('mouseReleased');
 }
 // 1.5.3: trusted typing (Studio's chip fields such as Artists / Genres ignore synthetic key events, so no chip was created)
 async function sdTrustedType(tabId, text, enter) {
   const t = { tabId };
-  if (!sdDbg.has(tabId)) { await chrome.debugger.attach(t, '1.3'); sdDbg.add(tabId); }
+  if (!sdDbg.has(tabId)) { await chrome.debugger.attach(t, '1.3'); sdDbg.add(tabId); await chrome.debugger.sendCommand(t, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {}); }
   if (text) await chrome.debugger.sendCommand(t, 'Input.insertText', { text: String(text) });
   if (enter) {
     const k = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
