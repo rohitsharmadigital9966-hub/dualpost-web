@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '1.6.5-web';
+  const VERSION = '1.7.0-web';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -23,6 +23,8 @@
     defaultPrivacy: 'public', retryCount: 3, watchFolder: '', watchEnabled: false, watchAutoPublish: false, defaultTemplateId: '',
     startWithWindows: false, language: 'en', shortMaxSeconds: 60, ytDailyLimit: 100,
     channelGroups: [], favChannels: { yt: [], fb: [] }, drafts: [],
+    // 1.7.0-web: "Studio setup" after every upload (Helper extension): save Rights management, Monetization On, Ad suitability "None of the above"
+    studioSetup: { enabled: true, rights: true, monetize: true, suitability: true, artists: [], label: '', genres: [] },
     ai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: '' },
     dev: { googleClientId: '', googleClientSecret: '', fbAppId: '', fbAppSecret: '', fbGraphVersion: '' },
   };
@@ -342,9 +344,12 @@
     const tags = (o.tags || []).map((t) => String(t).replace(/^#/, '').trim()).filter(Boolean);
     const clean = (s) => String(s || '').replace(/[<>]/g, '');
     const res = { snippet: { title: clean(o.title).slice(0, 100) || 'Untitled', description: clean(o.description).slice(0, 5000), categoryId: String(o.categoryId || '22') }, status };
+    // YouTube's 500-character tag limit: commas between tags count, and a tag with a space counts 2 extra (quotes)
     let total = 0; const kept = [];
-    for (const t of tags) { total += t.length + 1; if (total > 480) break; kept.push(t); }
+    for (const t of tags) { const cost = t.length + (/\s/.test(t) ? 2 : 0) + (kept.length ? 1 : 0); if (total + cost > 500) break; total += cost; kept.push(t); }
     if (kept.length) res.snippet.tags = kept;
+    if (o.defaultLanguage) res.snippet.defaultLanguage = o.defaultLanguage;
+    if (o.defaultAudioLanguage) res.snippet.defaultAudioLanguage = o.defaultAudioLanguage;
     return res;
   }
   function xhrPut(url, token, blob, headers, onProgress, signal) {
@@ -477,7 +482,8 @@
       id: uid(), createdAt: now, updatedAt: now, source: input.source || 'manual', batchId: input.batchId || null, status: input.status || 'queued',
       file: input.file, title: input.title || input.file.name, description: input.description || '', tags: input.tags || [],
       thumbnail: input.thumbnail || null, publishAt: input.publishAt || null,
-      yt: newPlat(yt.enabled, { channelId: yt.channelId, privacy: yt.privacy || 'public', categoryId: yt.categoryId || '22', playlistId: yt.playlistId || '', madeForKids: !!yt.madeForKids, notifySubscribers: yt.notifySubscribers !== false }),
+      yt: newPlat(yt.enabled, { channelId: yt.channelId, privacy: yt.privacy || 'public', categoryId: yt.categoryId || '22', playlistId: yt.playlistId || '', playlistIds: [...new Set([yt.playlistId, ...(yt.playlistIds || [])].filter(Boolean))], madeForKids: !!yt.madeForKids, notifySubscribers: yt.notifySubscribers !== false, defaultLanguage: yt.defaultLanguage || '', defaultAudioLanguage: yt.defaultAudioLanguage || '' }),
+      studio: yt.enabled ? (input.studio || []).filter((x) => x && STUDIO_LABEL[x.type]).map(newStep) : [],
       fb: newPlat(fb.enabled, { pageId: fb.pageId, type: fb.type || 'video', caption: fb.caption || '' }),
       stats: null,
     };
@@ -525,7 +531,7 @@
     try {
       const file = files.get(job.file.path);
       if (!file) throw AppError('The video file is not attached in this tab anymore (the page was reloaded). Add the video again.', 'NO_FILE');
-      const resource = buildVideoResource({ title: job.title, description: job.description, tags: job.tags, categoryId: job.yt.categoryId, privacy: job.yt.privacy, madeForKids: job.yt.madeForKids, publishAt: job.publishAt });
+      const resource = buildVideoResource({ title: job.title, description: job.description, tags: job.tags, categoryId: job.yt.categoryId, privacy: job.yt.privacy, madeForKids: job.yt.madeForKids, publishAt: job.publishAt, defaultLanguage: job.yt.defaultLanguage, defaultAudioLanguage: job.yt.defaultAudioLanguage });
       const video = await uploadVideo({
         chId: job.yt.channelId, file, resource, notify: job.yt.notifySubscribers, session: job.yt.session, retries, signal: ctl.signal,
         onSession: (s) => setPlat(job, 'yt', { session: s }, true),
@@ -538,8 +544,11 @@
       setPlat(job, 'yt', { videoId: id, url: `https://www.youtube.com/watch?v=${id}`, progress: 100, session: null, uploadedAt: nowIso(), uploadedPrivacy: video.status && video.status.privacyStatus });
       const warnings = [];
       if (job.thumbnail && files.has(job.thumbnail)) { try { await setThumbnail(job.yt.channelId, id, job.thumbnail); } catch (e) { warnings.push('Thumbnail: ' + e.message); } }
-      if (job.yt.playlistId) { try { await addToPlaylist(job.yt.channelId, job.yt.playlistId, id); } catch (e) { warnings.push('Playlist: ' + e.message); } }
+      const pls = [...new Set([job.yt.playlistId, ...(job.yt.playlistIds || [])].filter(Boolean))];
+      job.yt.playlistsAdded = job.yt.playlistsAdded || [];
+      for (const pl of pls) { if (job.yt.playlistsAdded.includes(pl)) continue; try { await addToPlaylist(job.yt.channelId, pl, id); job.yt.playlistsAdded.push(pl); } catch (e) { warnings.push('Playlist: ' + e.message); } }
       setPlat(job, 'yt', { status: 'done', warning: warnings.join(' | ') || null });
+      studioArm(job);
     } catch (e) {
       if (job.status === 'paused') { setPlat(job, 'yt', { status: 'pending' }); return; }
       if (e.code === 'AUTH' || e.code === 'HTTP_404') setPlat(job, 'yt', { session: null }, true);
@@ -595,6 +604,9 @@
       const r = await updateVideo(j.yt.channelId || undefined, j.yt.videoId, { title, description: o.description, tags, privacy: o.privacy || null });
       j.yt.privacy = r.privacy;
       if (o.thumbnail) { try { await setThumbnail(j.yt.channelId || undefined, j.yt.videoId, o.thumbnail); j.thumbnail = o.thumbnail; } catch (e) { msgs.push('Thumbnail: ' + e.message); } }
+      j.yt.playlistsAdded = j.yt.playlistsAdded || [];
+      for (const pl of [...new Set(o.addPlaylists || [])]) { if (j.yt.playlistsAdded.includes(pl)) continue; try { await addToPlaylist(j.yt.channelId || undefined, pl, j.yt.videoId); j.yt.playlistsAdded.push(pl); } catch (e) { msgs.push('Playlist: ' + e.message); } }
+      if (o.studio && o.studio.length) { try { studioAdd(j.id, o.studio); } catch (e) { msgs.push('Studio: ' + e.message); } }
     }
     Object.assign(j, { title, description: o.description, tags, updatedAt: nowIso() }); saveJobs(); emit('job:update', j);
     return { job: j, warnings: msgs };
@@ -857,7 +869,7 @@
     if (!extState.checked) { el.className = 'x-card dpw-ext'; el.innerHTML = '<span class="x-spin"></span> Checking for the DualPost Helper extension…'; return; }
     if (extState.ok && !extCardForced) {
       el.className = 'x-card dpw-ext dpw-ext--ok';
-      el.innerHTML = `<b>Extension connected ✓</b> <span class="x-tiny">DualPost Studio Helper v${esc(extState.version)} · "Refresh claims" reads Studio in your Chrome (YouTube must be signed in there).</span> <button type="button" class="x-btn x-btn--sm" data-extshow>Setup steps</button>`;
+      el.innerHTML = `<b>Extension connected ✓</b> <span class="x-tiny">DualPost Studio Helper v${esc(extState.version)} · "Refresh claims" reads Studio in your Chrome (YouTube must be signed in there).</span> <button type="button" class="x-btn x-btn--sm" data-extshow>Setup steps</button>${verLt(extState.version, STUDIO_EXT_MIN) ? `<p class="x-warn">Update the Helper extension to ${STUDIO_EXT_MIN} for end screens, cards and community posts (download the ZIP below, remove the old one, Load unpacked again).</p>` : ''}`;
       return;
     }
     if (el.dataset.collapsed === '1' && !extState.ok) {
@@ -960,6 +972,266 @@
     throw AppError('Gmail login has expired. Click ↻ next to the email account.', 'AUTH', 'reconnect-gmail');
   }
 
+  // ---------- 1.7.0-web: channel uploads, reuse details, artists, playlists, tag suggestions ----------
+  const ytIdOf = (s) => { const v = String(s || '').trim(); if (/^[A-Za-z0-9_-]{11}$/.test(v)) return v; const m = v.match(/(?:youtu\.be\/|[?&]v=|\/shorts\/|\/live\/|\/embed\/|studio\.youtube\.com\/video\/)([A-Za-z0-9_-]{11})/); return m ? m[1] : ''; };
+  const plIdOf = (s) => { const v = String(s || '').trim(); const m = v.match(/[?&]list=([A-Za-z0-9_-]{10,})/); if (m) return m[1]; return /^(PL|UU|OL|FL|LL)[A-Za-z0-9_-]{10,}$/.test(v) ? v : ''; };
+  const thumbOf = (th) => { th = th || {}; return (th.medium || th.high || th.default || {}).url || ''; };
+  function videoOut(v) {
+    const sn = v.snippet || {}; const st = v.status || {};
+    return { id: v.id, title: sn.title || '', description: sn.description || '', tags: sn.tags || [], categoryId: sn.categoryId || '', thumb: thumbOf(sn.thumbnails), publishedAt: sn.publishedAt || '',
+      defaultLanguage: sn.defaultLanguage || '', defaultAudioLanguage: sn.defaultAudioLanguage || '', madeForKids: !!st.selfDeclaredMadeForKids, privacy: st.privacyStatus || '', channelId: sn.channelId || '', channelTitle: sn.channelTitle || '' };
+  }
+  const uploadsCache = new Map(); // chId -> { at, list }
+  async function videosById(chId, ids) {
+    const out = [];
+    for (let i = 0; i < ids.length; i += 50) {
+      const r = await yfetch(chId, 'GET', `${API}/videos?part=snippet,status&id=${ids.slice(i, i + 50).map(encodeURIComponent).join(',')}`);
+      for (const v of r.items || []) out.push(videoOut(v));
+    }
+    return out;
+  }
+  async function recentUploads(chId, o = {}) {
+    const max = Math.max(10, Math.min(200, Number(o.max) || 100));
+    const c = uploadsCache.get(chId);
+    if (c && !o.fresh && Date.now() - c.at < 5 * 60 * 1000 && c.list.length >= Math.min(max, c.total)) return c.list.slice(0, max);
+    const ch = await yfetch(chId, 'GET', `${API}/channels?part=contentDetails&id=${encodeURIComponent(chId)}`);
+    const up = ch.items && ch.items[0] && ch.items[0].contentDetails && ch.items[0].contentDetails.relatedPlaylists && ch.items[0].contentDetails.relatedPlaylists.uploads;
+    if (!up) return [];
+    const ids = []; let pageToken = ''; let total = 0;
+    do {
+      const j = await yfetch(chId, 'GET', `${API}/playlistItems?part=contentDetails&maxResults=50&playlistId=${encodeURIComponent(up)}${pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : ''}`);
+      total = (j.pageInfo && j.pageInfo.totalResults) || 0;
+      for (const it of j.items || []) if (it.contentDetails && it.contentDetails.videoId) ids.push(it.contentDetails.videoId);
+      pageToken = j.nextPageToken;
+    } while (pageToken && ids.length < max);
+    const list = await videosById(chId, ids.slice(0, max));
+    const order = new Map(ids.map((id, i) => [id, i])); list.sort((a, b) => order.get(a.id) - order.get(b.id));
+    uploadsCache.set(chId, { at: Date.now(), list, total: Math.min(total || list.length, max) });
+    return list;
+  }
+  // any connected channel's token can read public data (video / channel lookups)
+  const anyCh = (chId) => (chId && store.accounts.some((a) => a.id === chId) ? chId : (store.accounts[0] && store.accounts[0].id));
+  async function videoInfo(chId, input) {
+    const id = ytIdOf(input); if (!id) throw AppError('Not a YouTube video link or ID.', 'BAD_LINK');
+    const l = await videosById(anyCh(chId), [id]);
+    if (!l[0]) throw AppError('Video not found (private videos of other channels cannot be read).', 'NOT_FOUND');
+    return l[0];
+  }
+  // full details for "Reuse details": the video + the playlists of this channel that contain it
+  async function reuseDetails(chId, videoId) {
+    const v = (await videosById(chId, [videoId]))[0];
+    if (!v) throw AppError('Video not found on this channel.', 'NOT_FOUND');
+    const playlists = [];
+    try {
+      const pls = await listPlaylists(chId);
+      for (const p of pls.slice(0, 30)) {
+        try { const j = await yfetch(chId, 'GET', `${API}/playlistItems?part=id&maxResults=1&playlistId=${encodeURIComponent(p.id)}&videoId=${encodeURIComponent(videoId)}`); if (j.items && j.items.length) playlists.push(p); } catch (_) {}
+      }
+    } catch (_) {}
+    return { ...v, playlists };
+  }
+  async function createPlaylist(chId, o) {
+    const title = String((o && o.title) || '').trim().slice(0, 150); if (!title) throw AppError('Enter a playlist name.', 'NO_TITLE');
+    const privacy = ['public', 'unlisted', 'private'].includes(o.privacy) ? o.privacy : 'public';
+    const r = await yfetch(chId, 'POST', `${API}/playlists?part=snippet,status`, { snippet: { title, description: String(o.description || '').slice(0, 5000) }, status: { privacyStatus: privacy } });
+    return { id: r.id, title: (r.snippet && r.snippet.title) || title };
+  }
+  async function playlistInfo(chId, input) {
+    const id = plIdOf(input); if (!id) throw AppError('Not a YouTube playlist link or ID.', 'BAD_LINK');
+    const r = await yfetch(anyCh(chId), 'GET', `${API}/playlists?part=snippet&id=${encodeURIComponent(id)}`);
+    const p = r.items && r.items[0]; if (!p) throw AppError('Playlist not found (private playlists of other channels cannot be read).', 'NOT_FOUND');
+    return { id: p.id, title: p.snippet.title, thumb: thumbOf(p.snippet.thumbnails) };
+  }
+  async function suggestTags(chId) {
+    const list = await recentUploads(chId, { max: 50 });
+    const count = new Map(); const label = new Map();
+    for (const v of list) for (const t of v.tags || []) { const k = t.toLowerCase().trim(); if (!k) continue; count.set(k, (count.get(k) || 0) + 1); if (!label.has(k)) label.set(k, t.trim()); }
+    return [...count.entries()].sort((a, b) => b[1] - a[1]).slice(0, 40).map(([k, n]) => ({ tag: label.get(k), count: n }));
+  }
+  function channelOut(c) {
+    const sn = c.snippet || {}; const handle = String(sn.customUrl || '').replace(/^@?/, '@');
+    return { id: c.id, name: sn.title || '', handle: sn.customUrl ? handle : '', avatar: thumbOf(sn.thumbnails), subs: c.statistics && !c.statistics.hiddenSubscriberCount ? Number(c.statistics.subscriberCount) || 0 : null };
+  }
+  async function findArtist(chId, q) {
+    q = String(q || '').trim(); if (!q) return [];
+    const ch = anyCh(chId); if (!ch) throw AppError('Connect a YouTube channel first (Accounts).', 'NOT_CONNECTED');
+    const hm = q.match(/(?:youtube\.com\/)?(@[\w.\-·]{3,})/) || (/^@/.test(q) ? [q, q] : null);
+    if (hm) {
+      const r = await yfetch(ch, 'GET', `${API}/channels?part=snippet,statistics&forHandle=${encodeURIComponent(hm[1])}`);
+      return (r.items || []).map(channelOut);
+    }
+    const cm = q.match(/(UC[\w-]{22})/);
+    if (cm) { const r = await yfetch(ch, 'GET', `${API}/channels?part=snippet,statistics&id=${cm[1]}`); return (r.items || []).map(channelOut); }
+    const s = await yfetch(ch, 'GET', `${API}/search?part=snippet&type=channel&maxResults=5&q=${encodeURIComponent(q)}`);
+    const ids = (s.items || []).map((i) => i.id && i.id.channelId).filter(Boolean);
+    if (!ids.length) return [];
+    const r = await yfetch(ch, 'GET', `${API}/channels?part=snippet,statistics&id=${ids.join(',')}`);
+    const by = new Map((r.items || []).map((c) => [c.id, channelOut(c)]));
+    return ids.map((id) => by.get(id)).filter(Boolean);
+  }
+  const artists = { list: ls.get('artists', []) };
+  function artistSave(a) {
+    if (!a || !a.name) throw AppError('Artist name is empty.');
+    const key = (x) => x.id || x.handle || x.name.toLowerCase();
+    artists.list = [{ id: a.id || '', name: String(a.name).slice(0, 100), handle: a.handle || '', avatar: a.avatar || '', subs: a.subs == null ? null : a.subs, role: a.role || 'Singer', at: nowIso() }, ...artists.list.filter((x) => key(x) !== key(a))].slice(0, 200);
+    ls.set('artists', artists.list); return artists.list;
+  }
+  function artistRemove(k) { artists.list = artists.list.filter((x) => (x.id || x.handle || x.name.toLowerCase()) !== k); ls.set('artists', artists.list); return artists.list; }
+
+  // ---------- 1.7.0-web: YouTube Studio steps (end screen, cards, community post) through the Helper extension 1.5.0 ----------
+  // There is no public API for these. Each step is stored on the job (job.studio[]) and runs after the upload, in the user's own
+  // signed-in Chrome, via the extension. "Still processing" -> retried every 5 minutes (up to 3 hours). Keep this tab open.
+  const STUDIO_EXT_MIN = '1.5.0';
+  const STUDIO_LABEL = { rights: 'Rights management', monetize: 'Monetization', endscreen: 'End screen', cards: 'Cards', community: 'Community post' };
+  // existing videos ("Fix Ads off"): job-like entries { id, title, yt: { channelId, videoId }, studio: [] } run by the same queue
+  const fixes = { list: ls.get('studioFix', []) };
+  const saveFixes = () => ls.set('studioFix', fixes.list);
+  const MSG_EXT_OLD = `Update the DualPost Studio Helper extension to ${STUDIO_EXT_MIN} (Copyright > Chrome extension setup: download the ZIP, remove the old one, Load unpacked again).`;
+  let studioBusy = false; let studioTimer = null;
+  function newStep(s) { return { id: 's' + uid(), type: s.type, config: s.config || {}, status: 'pending', error: null, attempts: 0, nextAt: null, doneAt: null }; }
+  function studioArm(job) {
+    if (!job.studio || !job.studio.length || !job.yt.videoId) return;
+    const base = Date.now();
+    for (const s of job.studio) {
+      if (s.status !== 'pending' || s.nextAt) continue;
+      if (s.type === 'community') s.nextAt = new Date(job.publishAt && new Date(job.publishAt).getTime() > base ? new Date(job.publishAt).getTime() + 2 * 60 * 1000 : base + 60 * 1000).toISOString();
+      else s.nextAt = new Date(base + 3 * 60 * 1000).toISOString(); // give YouTube a few minutes to process
+    }
+    saveJobs(); studioKick(5000);
+  }
+  function studioKick(ms) { clearTimeout(studioTimer); studioTimer = setTimeout(() => studioTick().catch((e) => console.warn(e)), ms == null ? 60000 : ms); }
+  function studioSaved(job) { if (job.fix) { saveFixes(); emit('studiofix:update', fixes.list); } else { saveJobs(); emit('job:update', job); } }
+  const findStudioOwner = (id) => getJob(id) || fixes.list.find((f) => f.id === id);
+  function studioPending() {
+    const now = Date.now(); const out = [];
+    for (const j of [...store.jobs, ...fixes.list]) if (j.yt && j.yt.videoId && Array.isArray(j.studio)) for (const s of j.studio) if (s.status === 'pending' && (!s.nextAt || new Date(s.nextAt).getTime() <= now)) out.push([j, s]);
+    return out;
+  }
+  async function studioTick() {
+    if (studioBusy) return studioKick();
+    const todo = studioPending();
+    const any = [...store.jobs, ...fixes.list].some((j) => Array.isArray(j.studio) && j.studio.some((s) => s.status === 'pending'));
+    if (!todo.length) { if (any) studioKick(); return; }
+    studioBusy = true;
+    try {
+      let st = null;
+      try { const v = await extSend({ op: 'hello' }, 4000); st = { ok: true, version: (v && v.version) || '' }; } catch (e) { st = { ok: false, error: e.message }; }
+      for (const [job, s] of todo) {
+        if (!st.ok || verLt(st.version, STUDIO_EXT_MIN)) {
+          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.5.0 in this Chrome (Copyright > Chrome extension setup).';
+          s.nextAt = new Date(Date.now() + 5 * 60 * 1000).toISOString(); s.attempts += 1;
+          if (s.attempts > 288) { s.status = 'failed'; }
+          continue;
+        }
+        await studioRunStep(job, s);
+        studioSaved(job);
+      }
+    } finally { studioBusy = false; saveJobs(); saveFixes(); for (const [job] of todo) studioSaved(job); studioKick(); }
+  }
+  function stepMessage(job, s) {
+    const op = 'studio-' + s.type;
+    let config = s.config;
+    if (s.type === 'community') config = { ...s.config, text: communityText(job, s.config) };
+    if (s.type === 'rights') config = rightsConfig(job, s.config);
+    return { op, type: op, channelId: job.yt.channelId, videoId: job.yt.videoId, config };
+  }
+  // Rights management (Content ID / CMS channels): Song defaults to the title, Custom ID defaults to the uploaded video's ID
+  function rightsConfig(job, c) {
+    c = c || {};
+    return { ownership: c.ownership === 'territories' ? 'territories' : 'global', territories: c.territories || '', assetType: c.assetType || 'music_video',
+      song: String(c.song || '').trim() || job.title, customId: c.customIdAuto === false ? String(c.customId || '').trim() : job.yt.videoId,
+      artists: (c.artists || []).filter(Boolean), label: c.label || '', genres: (c.genres || []).filter(Boolean), isrc: c.isrc || '', upc: c.upc || '', grid: c.grid || '', releaseDate: c.releaseDate || '' };
+  }
+  async function readRights(chId, videoId) {
+    // 1) saved in this app: the rights step of an earlier upload of that video
+    const j = store.jobs.find((x) => x.yt && x.yt.videoId === videoId && Array.isArray(x.studio) && x.studio.some((s) => s.type === 'rights'));
+    if (j) { const s = j.studio.find((x) => x.type === 'rights'); return { source: 'app', rights: { ...s.config } }; }
+    // 2) read from YouTube Studio through the Helper extension
+    const st = await extStatus();
+    if (!st.studio) return { source: 'none', rights: null, error: st.ok ? MSG_EXT_OLD : 'Helper extension not connected.' };
+    let r; try { r = await extSend({ op: 'studio-rights-read', type: 'studio-rights-read', channelId: chId, videoId, config: {} }, 180000); } catch (e) { r = { ok: false, error: e.message }; }
+    if (r && r.ok && r.rights) return { source: 'studio', rights: { ...r.rights, customIdAuto: !r.rights.customId || r.rights.customId === videoId } };
+    return { source: 'none', rights: null, error: (r && r.error) || 'Not found' };
+  }
+  function communityText(job, c) {
+    const link = `https://youtu.be/${job.yt.videoId}`;
+    const t = String((c && c.text) || '').trim() || `New video: ${job.title}`;
+    return t.includes(link) ? t : `${t}\n${link}`;
+  }
+  async function studioRunStep(job, s) {
+    s.attempts += 1; s.lastTry = nowIso();
+    if (s.type === 'rights' && !rightsConfig(job, s.config).artists.length) { Object.assign(s, { status: 'failed', error: 'Artists are required by Rights management. Add them in Settings > Studio setup (default artists) or with © Rights on the video, then Retry Studio setup.' }); return; }
+    let r;
+    try { r = await extSend(stepMessage(job, s), 240000); }
+    catch (e) { r = { ok: false, error: e.message }; }
+    if (r && r.ok) { Object.assign(s, { status: 'done', error: null, doneAt: nowIso(), note: r.note || null, result: r.result || null }); return; }
+    if (r && r.processing && s.attempts < 36) { Object.assign(s, { error: 'YouTube is still processing the video. Retrying in 5 minutes.', nextAt: new Date(Date.now() + 5 * 60 * 1000).toISOString() }); return; }
+    const msg = (r && (r.error || (r.processing && 'Video was still processing after 3 hours.'))) || 'Unknown error';
+    if (r && r.retry && s.attempts < 4) { Object.assign(s, { error: msg + ' (will retry)', nextAt: new Date(Date.now() + 10 * 60 * 1000).toISOString() }); return; }
+    Object.assign(s, { status: 'failed', error: String(msg).slice(0, 400) + (r && r.step ? ` [step: ${r.step}]` : '') });
+  }
+  function studioAdd(jobId, steps) {
+    const j = getJob(jobId); if (!j) throw AppError('Upload not found.');
+    if (!j.yt.videoId) throw AppError('This video has no YouTube ID yet.');
+    j.studio = (j.studio || []).filter((s) => !(s.status !== 'done' && (steps || []).some((n) => n.type === s.type && n.type !== 'community')));
+    for (const n of steps || []) if (STUDIO_LABEL[n.type]) j.studio.push(newStep(n));
+    studioArm(j); emit('job:update', j); return j;
+  }
+  function studioRetry(jobId, stepId) {
+    const j = findStudioOwner(jobId); if (!j) throw AppError('Upload not found.');
+    for (const s of j.studio || []) if ((!stepId || s.id === stepId) && s.status === 'failed') Object.assign(s, { status: 'pending', error: null, attempts: 0, nextAt: new Date().toISOString() });
+    studioSaved(j); studioKick(500); return j;
+  }
+  // "Fix Ads off for existing videos": one entry per video, Studio setup steps run by the same queue (no wait: already processed)
+  function fixAdd(o) {
+    const ch = o.channelId; if (!store.accounts.some((a) => a.id === ch)) throw AppError('Choose a connected YouTube channel.', 'NOT_CONNECTED');
+    const added = [];
+    for (const v of o.videos || []) {
+      if (!/^[\w-]{11}$/.test(v.id || '')) continue;
+      const steps = (o.steps || []).filter((x) => STUDIO_LABEL[x.type]).map(newStep);
+      steps.forEach((s, i) => { s.nextAt = new Date(Date.now() + 2000 + i * 1000).toISOString(); });
+      const old = fixes.list.find((f) => f.yt.videoId === v.id);
+      if (old) { old.studio = steps; old.updatedAt = nowIso(); added.push(old); continue; }
+      const e = { id: 'fx' + uid(), fix: true, createdAt: nowIso(), title: String(v.title || v.id), yt: { channelId: ch, videoId: v.id }, studio: steps };
+      fixes.list.unshift(e); added.push(e);
+    }
+    fixes.list = fixes.list.slice(0, 500); saveFixes(); emit('studiofix:update', fixes.list); studioKick(1500);
+    return { added: added.length, list: fixes.list };
+  }
+  function studioRemove(jobId, stepId) { const j = getJob(jobId); if (!j) return null; j.studio = (j.studio || []).filter((s) => s.id !== stepId); saveJobs(); emit('job:update', j); return j; }
+  async function extStatus() {
+    try { const v = await extSend({ op: 'hello' }, 4000); const version = (v && v.version) || ''; return { ok: true, version, studio: !verLt(version, STUDIO_EXT_MIN), min: STUDIO_EXT_MIN }; }
+    catch (e) { return { ok: false, version: '', studio: false, min: STUDIO_EXT_MIN, error: e.message }; }
+  }
+  // Community page: post now on one or more channels
+  const community = { log: ls.get('community', []) };
+  async function communityPost(o) {
+    const ids = (o.channelIds || []).filter((id) => store.accounts.some((a) => a.id === id));
+    if (!ids.length) throw AppError('Choose at least one YouTube channel.', 'NO_CHANNEL');
+    const text = String(o.text || '').trim();
+    const poll = (o.poll || []).map((x) => String(x || '').trim()).filter(Boolean);
+    if (o.poll && o.poll.length && (poll.length < 2 || poll.length > 5)) throw AppError('A poll needs 2 to 5 options.', 'BAD_POLL');
+    if (!text && !(o.images || []).length && !poll.length) throw AppError('Write something to post.', 'EMPTY');
+    if ((o.images || []).length && poll.length) throw AppError('A post can have images or a poll, not both.', 'BAD_POST');
+    const st = await extStatus();
+    if (!st.ok) throw AppError('The DualPost Studio Helper extension is not connected. Install it (Copyright > Chrome extension setup), then try again.', 'NO_EXTENSION');
+    if (!st.studio) throw AppError(MSG_EXT_OLD, 'EXT_OLD');
+    let full = text; if (o.videoId && !full.includes(o.videoId)) full = (full + '\n' + `https://youtu.be/${o.videoId}`).trim();
+    const results = [];
+    for (const id of ids) {
+      const acc = store.accounts.find((a) => a.id === id);
+      emit('community:progress', { running: true, text: `Posting on ${acc.title}…` });
+      let r;
+      try { r = await extSend({ op: 'studio-community', type: 'studio-community', channelId: id, config: { text: full, images: o.images || [], poll } }, 240000); }
+      catch (e) { r = { ok: false, error: e.message }; }
+      const row = { id: uid(), at: nowIso(), channelId: id, channelTitle: acc.title, text: full.slice(0, 300), images: (o.images || []).length, poll: poll.length, ok: !!(r && r.ok), error: r && !r.ok ? String(r.error || 'Failed') + (r.step ? ` [step: ${r.step}]` : '') : null, url: (r && r.url) || `https://www.youtube.com/channel/${id}/posts` };
+      results.push(row);
+    }
+    emit('community:progress', { running: false });
+    community.log = [...results, ...community.log].slice(0, 100); ls.set('community', community.log);
+    return { results, log: community.log };
+  }
+
   // ---------- IPC table ----------
   const H = {
     'app:info': () => ({ version: VERSION, platform: 'web', userData: 'This browser (local storage on this device)', encryption: false }),
@@ -986,6 +1258,31 @@
       return listPlaylists(chId);
     },
     'yt:categories': () => categories(),
+    // 1.7.0-web
+    'yt:recentUploads': (chId, o) => recentUploads(chId, o || {}),
+    'yt:videoInfo': (chId, input) => videoInfo(chId, input),
+    'yt:reuseDetails': (chId, videoId) => reuseDetails(chId, videoId),
+    'yt:createPlaylist': async (chId, o) => { const p = await createPlaylist(chId, o || {}); try { const l = await listPlaylists(chId); return { created: p, playlists: l }; } catch (_) { return { created: p, playlists: null }; } },
+    'yt:playlistsFresh': (chId) => listPlaylists(chId),
+    'yt:playlistInfo': (chId, input) => playlistInfo(chId, input),
+    'yt:suggestTags': (chId) => suggestTags(chId),
+    'yt:findArtist': (chId, q) => findArtist(chId, q),
+    'artists:list': () => artists.list,
+    'artists:save': (a) => artistSave(a),
+    'artists:remove': (k) => artistRemove(k),
+    'studio:add': (jobId, steps) => studioAdd(jobId, steps),
+    'studio:retry': (jobId, stepId) => studioRetry(jobId, stepId),
+    'studio:remove': (jobId, stepId) => studioRemove(jobId, stepId),
+    'ext:status': () => extStatus(),
+    'studio:readRights': (chId, videoId) => readRights(chId, videoId),
+    'studiofix:list': () => fixes.list,
+    'studiofix:add': (o) => fixAdd(o || {}),
+    'studiofix:retry': (id) => studioRetry(id),
+    'studiofix:remove': (id) => { fixes.list = fixes.list.filter((f) => f.id !== id); saveFixes(); return fixes.list; },
+    'studiofix:clearDone': () => { fixes.list = fixes.list.filter((f) => (f.studio || []).some((s) => s.status !== 'done')); saveFixes(); return fixes.list; },
+    'community:post': (o) => communityPost(o || {}),
+    'community:log': () => community.log,
+    'community:clearLog': () => { community.log = []; ls.set('community', []); return []; },
     'media:pickVideo': async () => { const f = await pickFiles(VIDEO_ACCEPT, false); return f[0] ? register(f[0], f[0].name, 'v') : null; },
     'media:pickVideos': async () => (await pickFiles(VIDEO_ACCEPT, true)).map((f) => register(f, f.name, 'v')),
     'media:probe': (p) => probe(p),
@@ -1063,6 +1360,7 @@
     loadGis().catch(() => {});
     // Copyright: show the extension state card; check the extension whenever the Copyright screen opens.
     renderExtCard(); extCheck().catch(() => {});
+    studioKick(4000); // 1.7.0-web: pending end screen / cards / community steps
     const crNav = document.querySelector('#x-nav button[data-screen="copyright"]');
     if (crNav) crNav.addEventListener('click', () => { extCheck().catch(() => {}); });
   });

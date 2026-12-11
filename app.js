@@ -77,6 +77,9 @@
     if (screen === 'drafts') renderDrafts();
     if (screen === 'channelart') renderChannelArt();
     if (screen === 'copyright') renderMailAcct();
+    if (screen === 'community' && window.DP170) DP170.renderCommunity();
+    if (screen === 'history' && window.DP170) DP170.renderFixes();
+    if (screen === 'settings' && window.DP170) DP170.renderSettingsExtra();
   }
   $('x-nav').addEventListener('click', (e) => { const b = e.target.closest('button[data-screen]'); if (b) go(b.dataset.screen); });
   document.addEventListener('click', (e) => { const g = e.target.closest('[data-go]'); if (g) go(g.dataset.go); });
@@ -347,9 +350,9 @@
     if (!ch) { sel.innerHTML = '<option value="">None</option>'; return; }
     try {
       if (!S.playlists[ch]) S.playlists[ch] = await dp.call('yt:playlists', ch);
-      sel.innerHTML = '<option value="">None</option>' + S.playlists[ch].map((p) => `<option value="${esc(p.id)}">${esc(p.title)}</option>`).join('');
+      sel.innerHTML = '<option value="">None</option>' + S.playlists[ch].map((p) => `<option value="${esc(p.id)}">${esc(p.title)}</option>`).join('') + '<option value="__new">+ Create new playlist…</option>';
       if (selected) sel.value = selected;
-    } catch (e) { sel.innerHTML = '<option value="">None (could not load playlists)</option>'; }
+    } catch (e) { sel.innerHTML = '<option value="">None (could not load playlists)</option><option value="__new">+ Create new playlist…</option>'; }
   }
   $('up-yt-acct').addEventListener('change', () => loadPlaylists());
   // Multi-select pickers (search, favourites, groups) in front of the hidden #up-yt-acct / #up-fb-acct selects.
@@ -390,6 +393,7 @@
       c.textContent = t + ' ✕'; c.onclick = () => { S.up.tags.splice(i, 1); renderTags(); };
       box.insertBefore(c, input);
     });
+    if (window.DP170) DP170.tagCount();
   }
   function addTags(str) {
     for (let t of String(str).split(/[,\n]+|\s+(?=#)/)) {
@@ -519,10 +523,14 @@
     let desc = $('f-desc').value.trim();
     const missing = hashtags.filter((h) => !desc.includes(h));
     if (missing.length) desc = (desc + '\n\n' + missing.join(' ')).trim();
+    const plSel = $('yt-pl').value === '__new' ? '' : $('yt-pl').value;
+    const x7 = window.DP170 ? DP170.upFinalize(desc, plSel) : null; // 1.7.0: playlist link, more playlists, language, Studio steps
+    if (x7) desc = x7.description;
     const input = {
       file: S.up.file, title: $('f-title').value.trim(), description: desc, tags: S.up.tags, thumbnail: S.up.thumb, publishAt,
-      yt: { enabled: ytOn, channelId: $('up-yt-acct').value, privacy: getSeg($('yt-privacy')) || 'public', categoryId: $('yt-cat').value, playlistId: $('yt-pl').value, madeForKids: getSeg($('yt-kids')) === 'yes', notifySubscribers: $('yt-notify').checked },
+      yt: { enabled: ytOn, channelId: $('up-yt-acct').value, privacy: getSeg($('yt-privacy')) || 'public', categoryId: $('yt-cat').value, playlistId: plSel, madeForKids: getSeg($('yt-kids')) === 'yes', notifySubscribers: $('yt-notify').checked, ...(x7 ? x7.yt : {}) },
       fb: { enabled: fbOn, pageId: $('up-fb-acct').value, type: fbType, caption: $('fb-cap').value.trim() },
+      studio: x7 ? x7.studio(true) : [],
     };
     const ytList = ytOn ? upChosen('yt') : [], fbList = fbOn ? upChosen('fb') : [];
     if (ytList.length > 1 || fbList.length > 1) {
@@ -531,7 +539,8 @@
       const inputs = [];
       for (let i = 0; i < n; i++) {
         const y = ytList[i], f = fbList[i];
-        inputs.push({ ...input, yt: { ...input.yt, enabled: !!y, channelId: y || '', playlistId: y && y === input.yt.channelId ? input.yt.playlistId : '' }, fb: { ...input.fb, enabled: !!f, pageId: f || '' } });
+        const first = y && y === input.yt.channelId;
+        inputs.push({ ...input, yt: { ...input.yt, enabled: !!y, channelId: y || '', playlistId: first ? input.yt.playlistId : '', playlistIds: first ? input.yt.playlistIds : [] }, fb: { ...input.fb, enabled: !!f, pageId: f || '' }, studio: x7 ? x7.studio(first) : [] });
       }
       const b = $('up-publish'); b.disabled = true;
       try {
@@ -598,6 +607,7 @@
     S.up = { file: null, frames: [], thumb: null, custom: null, tags: [] }; S.activeJob = null;
     $('up-file').hidden = true; $('up-thumb-card').hidden = true; $('up-progress').hidden = true;
     $('f-title').value = ''; $('f-desc').value = ''; $('fb-cap').value = ''; renderTags(); $('f-title').dispatchEvent(new Event('input'));
+    if (window.DP170) DP170.upReset();
     setSeg($('up-when'), 'now'); $('up-sched').hidden = true; updatePublishLabel();
     $('x-main').scrollTop = 0;
   }
@@ -622,7 +632,7 @@
     if (p.jobId === S.activeJob) setBar(p.platform, p.pct, p.note || '');
     const mb = document.querySelector(`[data-minibar="${p.jobId}-${p.platform}"]`); if (mb) mb.style.width = p.pct + '%';
   });
-  dp.on('accounts:changed', (a) => { S.accounts = a; S.playlists = {}; renderSide(); fillUploadSelects(); renderAccounts(); renderBulk(); renderLive(); renderCopyright(); });
+  dp.on('accounts:changed', (a) => { S.accounts = a; S.playlists = {}; renderSide(); fillUploadSelects(); renderAccounts(); renderBulk(); renderLive(); renderCopyright(); if (window.DP170) DP170.onAccounts(); });
   dp.on('toast', (t) => toast(t.text, t.type));
 
   // ---------- status chips ----------
@@ -822,6 +832,7 @@
       <div class="x-field"><label>Title</label><input type="text" name="title" maxlength="100" value="${esc(j.title)}"/></div>
       <div class="x-field"><label>Description</label><textarea name="desc" style="min-height:160px">${esc(j.description || '')}</textarea></div>
       <div class="x-field"><label>Tags</label><div data-edtags></div></div>
+      ${window.DP170 ? DP170.editHtml() : ''}
       ${privOpts}
       <div class="x-field"><label>Thumbnail</label><div style="display:flex;gap:10px;align-items:center"><span class="x-thumb" data-edthumbimg style="width:120px;height:68px">${j.thumbnail ? `<img src="${esc(fileUrl(j.thumbnail))}" alt=""/>` : ''}</span><button class="x-btn x-btn--sm" data-edthumb>🖼 Change thumbnail</button></div></div>
       <p class="x-err" data-err hidden></p>
@@ -836,6 +847,7 @@
         tagsBox.querySelectorAll('[data-tagdel]').forEach((c) => c.onclick = () => { const l = tagList(st.tags); l.splice(Number(c.dataset.tagdel), 1); st.tags = l.join(', '); drawTags(); });
       };
       drawTags();
+      if (window.DP170) DP170.editMount(bg, j, st, drawTags);
       bg.querySelector('[data-edthumb]').onclick = async () => {
         const b = bg.querySelector('[data-edthumb]'); b.disabled = true; b.innerHTML = '<span class="x-spin"></span>';
         let frames = []; try { frames = await dp.call('media:frames', j.file.path); } catch (_) {}
@@ -848,7 +860,8 @@
         b.disabled = true; b.innerHTML = '<span class="x-spin"></span> Saving…';
         try {
           const pv = bg.querySelector('[name=priv]');
-          const r = await dp.call('jobs:edit', j.id, { title: bg.querySelector('[name=title]').value, description: bg.querySelector('[name=desc]').value, tags: tagList(st.tags), privacy: pv ? pv.value : '', thumbnail: st.thumb ? st.thumb.path : null });
+          const x7 = window.DP170 ? DP170.editFinalize(st, bg.querySelector('[name=desc]').value) : { description: bg.querySelector('[name=desc]').value };
+          const r = await dp.call('jobs:edit', j.id, { title: bg.querySelector('[name=title]').value, description: x7.description, tags: tagList(st.tags), privacy: pv ? pv.value : '', thumbnail: st.thumb ? st.thumb.path : null, addPlaylists: x7.addPlaylists || [], studio: x7.studio || [] });
           onJob(r.job); close(); (r.warnings || []).forEach((w) => toast(w, 'error')); toast('Video updated ✓', 'ok');
         } catch (e) { er.textContent = e.message; er.hidden = false; b.disabled = false; b.textContent = '✓ Save'; }
       };
@@ -885,7 +898,7 @@
       <td>${j.yt.enabled ? '<span class="x-badge-p x-badge-p--yt" style="display:inline-grid">YT</span>' : ''} ${j.fb.enabled ? '<span class="x-badge-p x-badge-p--fb" style="display:inline-grid">FB</span>' : ''}</td>
       <td class="x-tiny">${fmtDate(j.publishAt || j.createdAt)}</td>
       <td class="x-mono">${fmtNum(j.stats && j.stats.ytViews)}</td><td class="x-mono">${fmtNum(j.stats && j.stats.fbViews)}</td>
-      <td>${statusChip(j)}</td>
+      <td>${statusChip(j)}${window.DP170 ? DP170.studioChips(j) : ''}</td>
       <td><div style="display:flex;gap:6px">${j.yt.url ? `<button class="x-btn x-btn--yt x-btn--sm" data-open="${esc(j.yt.url)}">YT</button>` : ''}${j.fb.url ? `<button class="x-btn x-btn--fb x-btn--sm" data-open="${esc(j.fb.url)}">FB</button>` : ''}${j.yt.url || j.fb.url ? `<button class="x-btn x-btn--sm" data-copy="${esc([j.yt.url, j.fb.url].filter(Boolean).join('\n'))}">Copy</button>` : ''}${j.yt.videoId || j.fb.videoId ? `<button class="x-btn x-btn--sm" data-edit="${j.id}" title="Edit title, description, tags and thumbnail">✎ Edit</button>` : ''}<button class="x-btn x-btn--sm x-btn--danger" data-vdel="${j.id}" title="Delete">🗑</button>${['failed', 'partial'].includes(j.status) ? `<button class="x-btn x-btn--sm" data-retry="${j.id}">Retry</button>` : ''}</div></td></tr>`).join('')
       : '<tr><td colspan="7"><div class="x-empty">No uploads found.</div></td></tr>';
   }
@@ -1009,7 +1022,7 @@
           <div class="x-bk-meta" ${it.open ? '' : 'hidden'}>
             <textarea data-desc="${it.id}" placeholder="Description for this video">${esc(it.desc || '')}</textarea>
             ${chipsHtml(it.tags, `data-tagbox="${it.id}"`)}
-          </div>` : ''}</div>
+          </div>${window.DP170 ? DP170.bkRowExtras(it) : ''}` : ''}</div>
         <div><div class="x-bk-chans">${it.status === 'ready' ? pickerBtn(it.yt, it.fb, `data-bkpick="${it.id}"`) : ''}</div>
           ${it.status === 'ready' ? `<div class="x-bk-sub"><button class="x-btn x-btn--sm" data-bkall="${it.id}">All channels</button><button class="x-btn x-btn--sm" data-bknone="${it.id}">None</button><button class="x-btn x-btn--sm" data-bkcopy="${it.id}" title="Use this video's channels for every video">Copy to all</button>${none ? '<span class="x-err" style="margin:0;align-self:center">Select at least one channel</span>' : ''}</div>` : ''}</div>
         <button class="x-btn x-btn--sm x-btn--danger" data-bkdel="${it.id}" title="Remove">✕</button></div>`;
@@ -1240,7 +1253,7 @@
     const q = S.bk.quota; const room = q ? Math.max(0, q.left - q.pending) : 100;
     if (ytN > room && !confirm(`YouTube daily limit: only ${room} more uploads are allowed today, but this batch has ${ytN}. The rest will fail with "quota reached"; you can Retry them tomorrow from the Queue. Start anyway?`)) return;
     const splitTags = (v) => String(v || '').split(/\s*,\s*|\s+(?=#)/).map((t) => t.trim()).filter(Boolean);
-    const commonTags = [], footer = '';
+    const commonTags = window.DP170 ? DP170.bkCommonTags() : [], footer = ''; // 1.7.0: tags for every video (Common settings)
     const metaFor = (it) => {
       const tags = [...new Set([...splitTags(it.tags), ...commonTags])];
       const hashtags = tags.filter((t) => t.startsWith('#')).map((t) => t.replace(/\s+/g, ''));
@@ -1255,10 +1268,12 @@
       const publishAt = it.vis === 'schedule' ? new Date(it.when).toISOString() : (start && !['public', 'unlisted', 'private'].includes(it.vis)) ? new Date(start.getTime() + idx * gap * 60000).toISOString() : null;
       const vPriv = ['public', 'unlisted', 'private'].includes(it.vis) ? it.vis : privacy;
       const reel = it.meta.isShort && it.meta.duration >= 3 && it.meta.duration <= 90;
+      const x7 = window.DP170 ? DP170.bkFinalize(it, yt, metaFor(it).desc) : { description: metaFor(it).desc, yt: {}, studio: [] };
       return {
-        file: it.meta, title: it.title.trim(), description: metaFor(it).desc, tags: metaFor(it).tags, thumbnail: it.thumb === 'none' ? null : it.thumb ? it.thumb.path : it.frame ? it.frame.path : null, publishAt,
-        yt: { enabled: !!yt, channelId: yt, privacy: vPriv, categoryId: $('bk-cat').value || '22', playlistId: it.playlistId || '', madeForKids: getSeg($('bk-kids')) === 'yes', notifySubscribers: $('bk-notify').checked },
+        file: it.meta, title: it.title.trim(), description: x7.description, tags: metaFor(it).tags, thumbnail: it.thumb === 'none' ? null : it.thumb ? it.thumb.path : it.frame ? it.frame.path : null, publishAt,
+        yt: { enabled: !!yt, channelId: yt, privacy: vPriv, categoryId: $('bk-cat').value || '22', playlistId: it.playlistId || '', madeForKids: getSeg($('bk-kids')) === 'yes', notifySubscribers: $('bk-notify').checked, ...x7.yt },
         fb: { enabled: !!fb, pageId: fb, type: reel ? 'reel' : 'video', caption: '' },
+        studio: x7.studio,
       };
     });
     const b = $('bk-go'); b.disabled = true; b.innerHTML = '<span class="x-spin"></span> Adding to queue…';
@@ -1312,7 +1327,7 @@
       file: S.up.file, frames: S.up.frames, thumb: S.up.thumb, title: $('f-title').value.trim(), desc: $('f-desc').value, tags: S.up.tags.join(', '),
       yt: $('up-yt-on').checked ? upChosen('yt') : [], fb: $('up-fb-on').checked ? upChosen('fb') : [],
       privacy: getSeg($('yt-privacy')) || 'public', catId: $('yt-cat').value, kids: getSeg($('yt-kids')) === 'yes', notify: $('yt-notify').checked,
-      fbType: getSeg($('fb-type')) || 'video', caption: $('fb-cap').value, when: later ? $('f-when').value : '', playlistId: $('yt-pl').value,
+      fbType: getSeg($('fb-type')) || 'video', caption: $('fb-cap').value, when: later ? $('f-when').value : '', playlistId: $('yt-pl').value === '__new' ? '' : $('yt-pl').value,
     });
     await drAdd([d], 'Saved to Drafts ✓');
     resetUpload();
@@ -2114,6 +2129,12 @@
       if (up) { S.activeJob = up.id; showProgress(up); }
       $('foot-right').textContent = (S.cfg.youtubeReady && S.cfg.facebookReady) ? 'Setup complete' : 'Setup: Settings > Developer setup';
     } catch (e) { toast('App start error: ' + e.message, 'error'); }
+  }
+  // 1.7.0-web features (features170.js)
+  if (window.DP170) {
+    try {
+      DP170.attach({ S, $, esc, modal, toast, showError, go, setSeg, getSeg, tagList, renderTags, addTags, renderBulk, onJob, fileUrl, fmtNum, fmtDate, loadPlaylists });
+    } catch (e) { console.warn('DP170', e); }
   }
   init();
 })();

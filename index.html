@@ -29,6 +29,7 @@
         <button type="button" data-screen="bulk"><span class="x-ico">⇶</span> <span data-i18n="nav.bulk">Bulk Upload</span></button>
         <button type="button" data-screen="live"><span class="x-ico" style="color:#ff4d4f">●</span> <span>Live</span><span class="x-badge-n" id="live-count" hidden>0</span></button>
         <button type="button" data-screen="copyright"><span class="x-ico">©</span> <span>Copyright</span><span class="x-badge-n" id="cr-count" hidden>0</span></button>
+        <button type="button" data-screen="community"><span class="x-ico">✉</span> <span>Community</span></button>
         <button type="button" data-screen="channelart"><span class="x-ico">▭</span> <span data-i18n="nav.channelart">Channel Art</span></button>
         <button type="button" data-screen="queue"><span class="x-ico">▤</span> <span data-i18n="nav.queue">Queue &amp; Schedule</span><span class="x-badge-n" id="queue-count" hidden>0</span></button>
         <button type="button" data-screen="accounts"><span class="x-ico">◉</span> <span data-i18n="nav.accounts">Accounts</span></button>
@@ -287,6 +288,31 @@
         </div>
       </section>
 
+      <!-- COMMUNITY (1.7.0-web, via the Helper extension 1.5.0) -->
+      <section class="x-screen" id="s-community">
+        <div class="x-head"><div><h2>Community</h2><p>Create a community post on one or more YouTube channels.</p></div></div>
+        <div class="x-ca-grid">
+          <div class="x-card">
+            <div class="x-field"><label>Channels</label><div class="x-bk-chans" id="cm-chans"></div></div>
+            <div class="x-field"><label for="cm-text">Post text</label><textarea id="cm-text" maxlength="5000" placeholder="What's new? (links and #hashtags are fine)" style="min-height:130px"></textarea></div>
+            <div class="x-field"><label>Images <span class="x-tiny">(up to 5; JPG, PNG, GIF, WEBP)</span></label><div class="x7-row" id="cm-imgs"></div></div>
+            <div class="x-field"><label>Link to a video</label><div class="x7-row" id="cm-video"></div><span class="x-hint">The video link is added to the end of the text.</span></div>
+            <label class="x-switch"><input type="checkbox" id="cm-poll"/><span class="x-track"></span>Poll (2 to 5 options)</label>
+            <div id="cm-pollbox" hidden style="margin-top:10px;display:grid;gap:6px"><div id="cm-opts" style="display:grid;gap:6px"></div></div>
+            <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px">
+              <button class="x-btn x-btn--grad x-btn--big" type="button" id="cm-go" style="max-width:320px">Post now</button>
+              <p class="x-err" id="cm-error" hidden></p>
+            </div>
+          </div>
+          <div class="x-card">
+            <div id="cm-ext"></div>
+            <p class="x-note" style="margin:8px 0 12px">YouTube has no public API for community posts. The DualPost Studio Helper extension 1.5.0 makes the post in your own Chrome, where YouTube must be signed in with the account that owns or manages the channel. The channel must be eligible for community posts; if the post box is missing, the error is shown below. Posting for a brand channel switches youtube.com in that Chrome to that channel.</p>
+            <div class="x-head" style="margin-bottom:8px"><div><h3>Recent posts</h3></div><div class="x-right"><button class="x-btn x-btn--sm" type="button" id="cm-clear">Clear list</button></div></div>
+            <div class="x-list" id="cm-log"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- CHANNEL ART (v1.6.4) -->
       <section class="x-screen" id="s-channelart">
         <div class="x-head"><div><h2 data-i18n="nav.channelart">Channel Art</h2><p>Set one banner image on many YouTube channels at once.</p></div></div>
@@ -384,6 +410,7 @@
 <script src="mailtext.js"></script>
 <script src="dp-web.js"></script>
 <script src="crtext.js"></script>
+<script src="features170.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
