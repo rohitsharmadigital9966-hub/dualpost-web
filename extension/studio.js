@@ -694,11 +694,29 @@ async function studioUi(kind, cfg, videoId) {
         else if (real) { await trustedType('', true); await sleep(700); }
         else { box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, composed: true })); await sleep(700); }
         const hasChip = () => chipsOf(re).map((x) => x.toLowerCase()).some((h) => h === lv || h.startsWith(lv));
+        // 1.7.1: after Enter Studio opens an "Edit artist" box (Name (required) + ISNI + Save). The chip only appears after that Save.
+        const artistPop = () => {
+          const head = all().find((x) => vis(x) && /^(edit|add|new) artist$/i.test((x.innerText || x.textContent || '').trim()) && (x.innerText || '').length < 30);
+          if (!head) return null; let c = head;
+          for (let k = 0; k < 9 && c; k++) { c = c.parentElement || (c.getRootNode && c.getRootNode().host) || null; if (!c) break; const b = all(c).filter((x) => x.matches && x.matches(CLICKABLE) && vis(x) && /^save$/i.test(txt(x))); if (b.length) return { box: c, save: b[b.length - 1] }; }
+          return null;
+        };
+        const confirmPop = async () => {
+          const p = await waitFor(artistPop, 3500, 250); if (!p) return false;
+          const nm = all(p.box).find((x) => vis(x) && x.tagName === 'INPUT' && !/checkbox|radio|hidden|file/.test(x.type));
+          if (nm && !String(nm.value || '').trim()) { await clickAt(nm); nm.focus(); if (!(await trustedType(v, false))) setVal(nm, v); await sleep(300); }
+          await clickAt(p.save); await sleep(1200);
+          if (artistPop()) { click(p.save); await sleep(1200); }
+          await waitFor(hasChip, 3000, 250);
+          return true;
+        };
+        await confirmPop();
         // Studio: "Press enter after each name". If the name is still sitting in the box, press Enter again (focus may have moved)
         for (let k = 0; k < 2 && !hasChip(); k++) {
           const b2 = fieldBox(re) || box;
           if (String(valOf(b2) || '').trim()) { b2.focus(); await clickAt(b2); await sleep(200); if (!(await trustedType('', true))) b2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, composed: true })); }
           else { b2.focus(); await clickAt(b2); await sleep(200); if (!(await trustedType(v, true))) break; }
+          await confirmPop();
           await waitFor(hasChip, 2500, 250);
         }
         if (!hasChip()) return fail(label, `"${v}" could not be added to ${label} in Studio (no chip appeared). Add it once by hand in Studio to check the name, then Retry.`);
