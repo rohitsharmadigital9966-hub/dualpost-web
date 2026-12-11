@@ -1,4 +1,4 @@
-// DualPost Studio Helper 1.5.3: YouTube Studio steps that have no public API (end screen, cards, community post).
+// DualPost Studio Helper 1.5.4: YouTube Studio steps that have no public API (end screen, cards, community post).
 // Loaded by sw.js (importScripts). Everything runs in a minimized tab of the user's own signed-in Chrome; nothing leaves the PC.
 // The page sends { op|type: 'studio-endscreen' | 'studio-cards' | 'studio-community', channelId, videoId, config }.
 // Reply: { ok: true } | { ok: false, processing: true } | { ok: false, error, step, retry? }.
@@ -320,6 +320,14 @@ async function studioUi(kind, cfg, videoId) {
     const body = () => document.body.innerText || '';
     if (/still processing|processing (is )?not (yet )?complete|available after processing/i.test(body()) && !findBtn(/^(on|off)$/i, document)) return { ok: false, processing: true, error: 'Video still processing.' };
     const result = { monetization: '', suitability: '' };
+    // 1.5.4: on CMS channels the Earn page says "Monetization is set via upload policy": the On/Off box cannot be changed,
+    // the saved Rights management policy decides it. "No policy saved" means Rights management was not saved yet.
+    await waitFor(() => /ways to earn|upload policy|monetiz/i.test(body()), 10000);
+    if (/set via upload policy/i.test(body())) {
+      if (/no policy saved/i.test(body())) return fail('monetization', 'Monetization follows the upload policy, and Studio says "No policy saved": Rights management is not saved for this video yet.', { retry: true });
+      result.monetization = 'On (upload policy)';
+      cfg = { ...cfg, monetize: false };
+    }
     if (cfg.monetize !== false) {
       // the Monetization On/Off dropdown (shows "Off" while ads are off). 1.5.2: several layouts + trusted clicks + a page snippet on failure
       const near = () => { const t = body(); const i = t.search(/monetization/i); return (i < 0 ? t.slice(0, 220) : t.slice(Math.max(0, i - 20), i + 220)).replace(/\s+/g, ' ').trim(); };
@@ -354,13 +362,16 @@ async function studioUi(kind, cfg, videoId) {
       if (!rated) {
         const none = await waitFor(() => { const els = all().filter((el) => vis(el) && /none of the above/i.test(txt(el)) && /checkbox|paper-checkbox|ytcp-checkbox/i.test(el.tagName + ' ' + (el.getAttribute('role') || ''))); return els[0] || null; }, 10000)
           || all().filter((el) => vis(el) && /^none of the above$/i.test((el.innerText || '').trim())).pop();
-        if (!none) return fail('ad suitability', 'The ad suitability questionnaire ("None of the above") was not found.');
+        if (!none && /upload policy/.test(result.monetization)) { result.suitability = 'not shown'; }
+        else if (!none) return fail('ad suitability', 'The ad suitability questionnaire ("None of the above") was not found.');
+        else {
         const box = none.matches('[role=checkbox], ytcp-checkbox-lit, tp-yt-paper-checkbox') ? none : (none.closest('[role=checkbox], ytcp-checkbox-lit, tp-yt-paper-checkbox, label') || none);
         if (box.getAttribute('aria-checked') !== 'true') { await clickAt(box); await sleep(600); }
         const sub = await waitFor(() => findBtn(/^submit( rating)?$/i, document), 6000);
         if (sub) { click(sub); await sleep(2500); const conf = findBtn(/^(submit|confirm)$/i, topDialog() || document); if (conf && topDialog()) { click(conf); await sleep(2000); } }
       }
-      result.suitability = 'None of the above';
+        }
+      if (!result.suitability) result.suitability = 'None of the above';
     }
     const sv = findBtn(/^save$/i, document);
     if (sv) { await clickAt(sv); await sleep(3500); const conf = topDialog() && findBtn(/^(save|confirm|ok)$/i, topDialog()); if (conf) { click(conf); await sleep(2500); } }
@@ -394,7 +405,8 @@ async function studioUi(kind, cfg, videoId) {
       return null;
     };
     const valOf = (el) => !el ? '' : (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : (el.innerText || '').trim();
-    const chipsOf = (re) => { const f = fieldBox(re); if (!f) return []; let c = f; for (let k = 0; k < 4 && c.parentElement; k++) c = c.parentElement; return all(c).filter((x) => vis(x) && /chip/i.test(x.tagName + ' ' + (x.className || ''))).map((x) => (x.innerText || '').replace(/\s*(close|cancel|×|✕)\s*$/i, '').trim()).filter(Boolean); };
+    // 1.5.4: only real chips (short text, no nested chips), so a container is never taken for a saved artist
+    const chipsOf = (re) => { const f = fieldBox(re); if (!f) return []; let c = f; for (let k = 0; k < 4 && c.parentElement; k++) c = c.parentElement; return all(c).filter((x) => vis(x) && /chip/i.test(x.tagName + ' ' + (typeof x.className === 'string' ? x.className : '')) && !all(x).some((y) => /chip/i.test(y.tagName + ' ' + (typeof y.className === 'string' ? y.className : '')))).map((x) => (x.innerText || '').replace(/\s*(close|cancel|remove|×|✕)\s*$/i, '').trim()).filter((t) => t && t.length < 80); };
     if (kind === 'rights-read') {
       const rights = {
         ownership: findBtn(/specific territories/i, sec) && /checked|true/.test(String((findBtn(/specific territories/i, sec) || {}).getAttribute && findBtn(/specific territories/i, sec).getAttribute('aria-checked'))) ? 'territories' : 'global',
@@ -435,7 +447,7 @@ async function studioUi(kind, cfg, videoId) {
       for (const v of list) {
         const lv = String(v).trim().toLowerCase(); if (!lv || have.includes(lv)) continue;
         const box = fieldBox(re) || f;
-        await clickAt(box); box.focus(); await sleep(200);
+        box.focus(); await clickAt(box); box.focus(); await sleep(250);
         const real = await trustedType(v, false);
         if (!real) setVal(box, v);
         await sleep(1200); // Studio shows suggestions while typing
@@ -443,8 +455,15 @@ async function studioUi(kind, cfg, videoId) {
         if (sug) { await clickAt(sug); await sleep(600); }
         else if (real) { await trustedType('', true); await sleep(700); }
         else { box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, composed: true })); await sleep(700); }
-        const now = chipsOf(re).map((x) => x.toLowerCase());
-        if (!now.some((h) => h === lv || h.startsWith(lv))) return fail(label, `"${v}" could not be added to ${label} in Studio (no chip appeared). Add it once by hand in Studio to check the name, then Retry.`);
+        const hasChip = () => chipsOf(re).map((x) => x.toLowerCase()).some((h) => h === lv || h.startsWith(lv));
+        // Studio: "Press enter after each name". If the name is still sitting in the box, press Enter again (focus may have moved)
+        for (let k = 0; k < 2 && !hasChip(); k++) {
+          const b2 = fieldBox(re) || box;
+          if (String(valOf(b2) || '').trim()) { b2.focus(); await clickAt(b2); await sleep(200); if (!(await trustedType('', true))) b2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, composed: true })); }
+          else { b2.focus(); await clickAt(b2); await sleep(200); if (!(await trustedType(v, true))) break; }
+          await waitFor(hasChip, 2500, 250);
+        }
+        if (!hasChip()) return fail(label, `"${v}" could not be added to ${label} in Studio (no chip appeared). Add it once by hand in Studio to check the name, then Retry.`);
       }
       return null;
     };
@@ -458,6 +477,9 @@ async function studioUi(kind, cfg, videoId) {
     if (cfg.artists && cfg.artists.length && !chipsOf(/^artists?/i).length) return fail('Artists', 'Artists are still empty in Studio, so Save would be refused.');
     const se = await save('rights save'); if (se) return se;
     await sleep(1500);
+    // Studio may ask to confirm the upload policy / ownership change
+    const cd = topDialog(); const cb = cd && findBtn(/^(save|confirm|ok|yes|continue)$/i, cd);
+    if (cb) { await clickAt(cb); await sleep(2500); }
     er = inlineErr();
     if (er) return fail('rights save', 'Studio refused the Save: ' + ((er.innerText || 'a required field is empty').trim().slice(0, 200)));
     const still = findBtn(/^save$/i, document);
