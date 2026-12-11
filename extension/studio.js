@@ -1,4 +1,4 @@
-// DualPost Studio Helper 1.5.5: YouTube Studio steps that have no public API (end screen, cards, community post).
+// DualPost Studio Helper 1.6.0: YouTube Studio steps that have no public API (end screen, cards, community post).
 // Loaded by sw.js (importScripts). Everything runs in a minimized tab of the user's own signed-in Chrome; nothing leaves the PC.
 // The page sends { op|type: 'studio-endscreen' | 'studio-cards' | 'studio-community', channelId, videoId, config }.
 // Reply: { ok: true } | { ok: false, processing: true } | { ok: false, error, step, retry? }.
@@ -101,8 +101,33 @@ async function studioRun1(op, channelId, videoId, config, tabId) {
   if (!ctx) { ctx = await sdOpenChannel(tabId, channelId); if (!ctx.ok) { sdCtx = null; return ctx; } sdCtx = { ...ctx, channelId, at: Date.now() }; }
   if (op === 'studio-check') return { ok: true, del: ctx.cfg.del || '', authuser: ctx.au };
   if (op === 'studio-community') return sdCommunity(tabId, channelId, ctx, config);
-  // 2. open the video's details page in that channel context
   const url = `https://studio.youtube.com/video/${videoId}/edit` + (ctx.au == null ? '' : `?authuser=${ctx.au}`);
+  // 1.6.0: "Teach once" recipe. Replays the exact Studio requests the user's own Save made (Rights + Monetization) for this video,
+  // the same way Studio itself sends them. Falls back to clicking through the UI when there is no recipe or the replay is refused.
+  let recipeErr = '';
+  if (op === 'studio-rights' || op === 'studio-monetize') {
+    const L = await learnGet(channelId);
+    if (L && L.reqs && L.reqs.length) {
+      if (await replayedHas(videoId)) {
+        if (op === 'studio-monetize') return { ok: true, note: 'Set with the learned Studio recipe' };
+      } else {
+        const rr = await sdReplay(tabId, ctx, L, videoId, config);
+        if (rr.ok) {
+          await replayedAdd(videoId);
+          if (op === 'studio-monetize') return { ok: true, note: 'Set with the learned Studio recipe' };
+          await sleep(2500);
+          const h3 = await sdNav(tabId, url);
+          if (!isLoginUrl(h3)) {
+            const back = await sdRun(tabId, studioUi, ['rights-read', {}, videoId]).catch(() => null);
+            const got = (back && back.ok && back.rights) || null;
+            if (got && (got.artists || []).length) return { ok: true, verified: true, rights: got, note: 'Saved with the learned Studio recipe' };
+          }
+          recipeErr = 'Learned recipe sent, but Rights management did not read back yet';
+        } else recipeErr = rr.error || 'Learned recipe was refused';
+      }
+    }
+  }
+  // 2. open the video's details page in that channel context
   const href = await sdNav(tabId, url);
   if (isLoginUrl(href)) return { ok: false, error: 'YouTube Studio asked for a sign-in. Sign in to YouTube in this Chrome with the account that owns the channel.', step: 'open video' };
   const kind = { 'studio-endscreen': 'endscreen', 'studio-cards': 'cards', 'studio-rights': 'rights', 'studio-rights-read': 'rights-read', 'studio-monetize': 'monetize' }[op];
@@ -118,9 +143,10 @@ async function studioRun1(op, channelId, videoId, config, tabId) {
     const want = (config.artists || []).map((x) => String(x).trim().toLowerCase()).filter(Boolean);
     const have = got ? (got.artists || []).map((x) => String(x).trim().toLowerCase()) : [];
     const missing = want.filter((a) => !have.some((h) => h === a || h.startsWith(a) || a.startsWith(h)));
-    if (!got || !have.length || missing.length) return { ok: false, error: 'Studio did not keep Rights management after Save' + (missing.length ? ` (Artists missing on reload: ${missing.join(', ')})` : ' (nothing saved on reload)') + '.', step: 'rights verify', retry: true };
+    if (!got || !have.length || missing.length) return { ok: false, error: 'Studio did not keep Rights management after Save' + (missing.length ? ` (Artists missing on reload: ${missing.join(', ')})` : ' (nothing saved on reload)') + '.' + (recipeErr ? ' ' + recipeErr + '.' : ''), step: 'rights verify', retry: true };
     return { ok: true, verified: true, rights: got };
   }
+  if (r && !r.ok && recipeErr) r.error = String(r.error || '') + ' (' + recipeErr + ')';
   return r || { ok: false, error: 'No result from the Studio page.', step: 'run', retry: true };
 }
 async function sdOpenChannel(tabId, channelId) {
@@ -153,6 +179,85 @@ async function sdCommunity(tabId, channelId, ctx, config) {
   await sleep(1500);
   const r = await sdRun(tabId, communityUi, [config, channelId]);
   return r || { ok: false, error: 'No result from the YouTube page.', step: 'run', retry: true };
+}
+
+// ===================== 1.6.0: Teach once (record the user's own Save, replay it for every new video) =====================
+const LEARN_OPS = new Set(['studio-learn', 'studio-learn-stop', 'studio-learn-get', 'studio-learn-clear', 'studio-learn-state']);
+const LEARN_SKIP = /log_event|^att\/|\/get_|^get_|\/list_|^list_|browse|guide|notification|search|^next|player|stats|feedback|ping|upload\/|creator_get|query|check_|account_/i;
+let lrn = null; // { win, tab, channelId, videoId, title, reqs: [] }
+async function learnGet(ch) { try { const { sdLearn } = await chrome.storage.local.get('sdLearn'); return (sdLearn || {})[ch] || null; } catch (_) { return null; } }
+async function learnPut(ch, v) { const { sdLearn } = await chrome.storage.local.get('sdLearn'); const all = { ...(sdLearn || {}) }; if (v) all[ch] = v; else delete all[ch]; await chrome.storage.local.set({ sdLearn: all }); }
+async function replayedHas(vid) { try { const { sdRp } = await chrome.storage.local.get('sdRp'); return !!(sdRp && sdRp[vid]); } catch (_) { return false; } }
+async function replayedAdd(vid) { try { const { sdRp } = await chrome.storage.local.get('sdRp'); const o = { ...(sdRp || {}), [vid]: Date.now() }; const k = Object.keys(o); if (k.length > 800) k.sort((a, b) => o[a] - o[b]).slice(0, k.length - 800).forEach((x) => delete o[x]); await chrome.storage.local.set({ sdRp: o }); } catch (_) {} }
+const learnSummary = (L) => L ? { videoId: L.videoId, title: L.title || '', at: L.at, steps: (L.reqs || []).map((r) => r.path) } : null;
+async function learnRun(msg) {
+  const op = msg.op;
+  if (op === 'studio-learn-get') { const { sdLearn } = await chrome.storage.local.get('sdLearn'); const out = {}; for (const [k, v] of Object.entries(sdLearn || {})) out[k] = learnSummary(v); return out; }
+  if (op === 'studio-learn-clear') { await learnPut(String(msg.channelId || ''), null); return true; }
+  if (op === 'studio-learn-state') return lrn ? { active: true, channelId: lrn.channelId, captured: lrn.reqs.filter((r) => r.post && r.post.includes(lrn.videoId) && !LEARN_SKIP.test(r.path)).map((r) => r.path) } : { active: false };
+  if (op === 'studio-learn-stop') return learnFinish();
+  const channelId = String(msg.channelId || ''); const videoId = String(msg.videoId || '');
+  if (!/^UC[\w-]{22}$/.test(channelId)) throw new Error('Choose a channel.');
+  if (!/^[\w-]{11}$/.test(videoId)) throw new Error('Enter a valid video ID (11 characters) of a video on this channel.');
+  if (lrn) await learnFinish(true).catch(() => {});
+  const au = await sdAuGet(channelId);
+  const w = await chrome.windows.create({ url: 'about:blank', type: 'normal', state: 'normal', focused: true, width: 1300, height: 900 });
+  const tab = w.tabs[0].id;
+  lrn = { win: w.id, tab, channelId, videoId, title: String(msg.title || ''), reqs: [] };
+  await chrome.debugger.attach({ tabId: tab }, '1.3');
+  await chrome.debugger.sendCommand({ tabId: tab }, 'Network.enable', { maxPostDataSize: 1048576 });
+  await chrome.tabs.update(tab, { url: `https://studio.youtube.com/video/${videoId}/edit` + (au == null ? '' : `?authuser=${au}`) });
+  return { started: true };
+}
+if (chrome.debugger) chrome.debugger.onEvent.addListener((src, method, p) => {
+  if (!lrn || !src || src.tabId !== lrn.tab) return;
+  if (method === 'Network.requestWillBeSent') {
+    const rq = p.request || {}; if (rq.method !== 'POST' || !/\/youtubei\/v1\//.test(rq.url || '')) return;
+    const path = rq.url.split('/youtubei/v1/')[1].split('?')[0];
+    const rec = { id: p.requestId, path, post: rq.postData || null, at: Date.now() }; lrn.reqs.push(rec);
+    if (!rec.post && rq.hasPostData) chrome.debugger.sendCommand({ tabId: lrn.tab }, 'Network.getRequestPostData', { requestId: p.requestId }).then((d) => { rec.post = d && d.postData; }).catch(() => {});
+  } else if (method === 'Network.responseReceived') {
+    const x = lrn.reqs.find((r) => r.id === p.requestId); if (x) x.status = p.response && p.response.status;
+  }
+});
+if (chrome.debugger) chrome.debugger.onDetach.addListener((src) => { if (lrn && src && src.tabId === lrn.tab) learnFinish(true).catch(() => {}); });
+chrome.windows.onRemoved.addListener((id) => { if (lrn && id === lrn.win) learnFinish(true).catch(() => {}); });
+async function learnFinish(silent) {
+  const L = lrn; if (!L) return { saved: false, steps: [], error: 'Learning was not running.' };
+  lrn = null;
+  if (!L.title) { try { L.title = await main(L.tab, () => { const t = document.querySelector('#title-textarea #textbox, ytcp-social-suggestions-textbox#title-textarea #textbox'); return t ? t.textContent.trim() : ''; }) || ''; } catch (_) {} }
+  chrome.debugger.detach({ tabId: L.tab }).catch(() => {});
+  const keep = [];
+  for (const r of L.reqs) {
+    if (!r.post || !r.post.includes(L.videoId) || LEARN_SKIP.test(r.path)) continue;
+    if (r.status && r.status !== 200) continue;
+    let body; try { body = JSON.parse(r.post); } catch (_) { continue; }
+    keep.push({ path: r.path, body });
+  }
+  if (!silent) chrome.windows.remove(L.win).catch(() => {});
+  if (!keep.length) return { saved: false, steps: [], error: 'No Save was recorded. In the Studio window change Rights management (and Monetization), click Save / Submit, wait for "Saved", then click Finish.' };
+  const v = { videoId: L.videoId, title: L.title, at: Date.now(), reqs: keep };
+  await learnPut(L.channelId, v);
+  return { saved: true, steps: keep.map((k) => k.path), title: L.title };
+}
+async function sdReplay(tabId, ctx, L, videoId, config) {
+  const esc = (t) => JSON.stringify(String(t)).slice(1, -1);
+  const rep = (str, a, b) => (a && b && a !== b ? str.split(a).join(b) : str);
+  const title = String((config && (config.title || config.song)) || '');
+  for (const t of L.reqs) {
+    let str = JSON.stringify(t.body);
+    str = rep(str, L.videoId, videoId);
+    if (L.title && title) str = rep(str, esc(L.title), esc(title));
+    let body; try { body = JSON.parse(str); } catch (_) { return { ok: false, error: 'recipe parse' }; }
+    if (ctx && ctx.cfg && ctx.cfg.ctx) body.context = { ...(body.context || {}), ...ctx.cfg.ctx };
+    const r = await main(tabId, pageCall, [t.path, body, ctx && ctx.cfg && ctx.cfg.key]).catch((e) => ({ status: 0, error: String(e && e.message || e) }));
+    const j = r && r.json; const err = j && (j.error || (j.errors && j.errors[0]));
+    if (!r || r.status !== 200 || err) {
+      const m = (err && (err.message || JSON.stringify(err).slice(0, 160))) || r && r.error || ('HTTP ' + (r && r.status));
+      return { ok: false, error: `Studio refused ${t.path}: ${m}` };
+    }
+  }
+  return { ok: true };
 }
 
 // ===================== the functions below run INSIDE the page (self-contained) =====================

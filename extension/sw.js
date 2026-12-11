@@ -59,6 +59,7 @@ async function webTabId() {
 function webClose() { clearTimeout(webIdle); const w = webWin; webWin = null; webTab = null; if (w != null) chrome.windows.remove(w).catch(() => {}); }
 async function webRun(msg) {
   if (msg && typeof msg.op !== 'string' && typeof msg.type === 'string') msg = { ...msg, op: msg.type };
+  if (msg && LEARN_OPS.has(msg.op)) return learnRun(msg);
   if (msg && SD_OPS.has(msg.op)) return studioRun(msg);
   if (!msg || typeof msg.op !== 'string' || !WEB_OPS.has(msg.op)) throw new Error('unknown op ' + (msg && msg.op));
   if (msg.op === 'hello') return { version: chrome.runtime.getManifest().version, id: chrome.runtime.id, desktopBridge: running };
