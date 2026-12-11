@@ -735,6 +735,7 @@
       <div class="x-card" style="display:grid;gap:12px"><div style="display:flex;gap:10px;align-items:center"><span class="x-badge-p x-badge-p--yt">YT</span><h3>YouTube</h3></div>
         ${ytList}
         <button class="x-btn x-btn--yt x-big-connect" data-acc="yt-connect">${a.youtube.length ? '+ Add another channel' : 'Connect YouTube'}</button>
+        <button class="x-btn x-big-connect" data-acc="yt-all">⚡ Connect all channels of one Gmail</button>
         <p class="x-tiny">Google sign-in opens in your browser. Sign in, click "Allow", then return here.</p>
         <p class="x-tiny">Multiple channels on one Gmail account? Click "+ Add another channel", choose the same Gmail account, then select the next channel. Each channel only needs to be added once; the app remembers them all.</p></div>
       <div class="x-card" style="display:grid;gap:12px"><div style="display:flex;gap:10px;align-items:center"><span class="x-badge-p x-badge-p--fb">FB</span><h3>Facebook</h3></div>
@@ -751,13 +752,36 @@
     const d = e.target.closest('[data-disc]');
     if (d) { if (!confirm('Disconnect this account?')) return; S.accounts = await dp.call('accounts:disconnect', d.dataset.disc, d.dataset.id); renderAccounts(); renderSide(); fillUploadSelects(); return; }
     const c = e.target.closest('[data-acc]'); if (!c) return;
-    if (c.dataset.acc === 'yt-connect') connectYouTube(); else connectFacebook();
+    if (c.dataset.acc === 'yt-all') connectAllYouTube(); else if (c.dataset.acc === 'yt-connect') connectYouTube(); else connectFacebook();
   });
   async function connectYouTube() {
     if (!S.cfg.youtubeReady) return showError({ action: 'setup', message: 'Connecting YouTube requires a Google Client ID (one-time). Paste it in Settings > Developer setup.' });
     const close = modal('<h3>Sign in from your browser</h3><p class="x-muted">A Google sign-in popup has opened. Choose your YouTube account and click <b>Allow</b>.</p><p class="x-tiny" style="margin-top:10px"><span class="x-spin"></span> Waiting…</p><div class="x-actions"><button class="x-btn" data-close>Cancel</button></div>');
     try { const ch = await dp.call('accounts:connectYouTube'); close(); toast(ch.existed ? `${ch.title} was already connected (login refreshed ✓). To add a new channel, select a different channel in Google.` : `YouTube connected: ${ch.title} ✓ (${S.accounts.youtube.length + 1} channels)`, 'ok'); }
     catch (e) { close(); if (e.code !== 'CANCELED') showError(e); }
+  }
+  // 1.7.4: connect every channel of one Gmail in a row. Google gives each channel its own permission, so the account picker opens once
+  // per channel; each popup needs a click (browser rule), so the next one starts from the "Next channel" button. Done once per channel.
+  function connectAllYouTube() {
+    if (!S.cfg.youtubeReady) return showError({ action: 'setup', message: 'Connecting YouTube requires a Google Client ID (one-time). Paste it in Settings > Developer setup.' });
+    const added = []; let busy = false;
+    modal(`<h3>Connect all channels</h3><p class="x-muted">Click <b>Next channel</b>. In Google, pick the same Gmail, then the next channel from the list, and click <b>Allow</b>. Repeat until every channel shows here, then click Done.</p>
+      <div id="m-all-list" class="x-tiny" style="margin:10px 0;display:grid;gap:4px"></div><p class="x-tiny" id="m-all-st"></p>
+      <div class="x-actions"><button class="x-btn" data-close>Done</button><button class="x-btn x-btn--yt" id="m-all-next">Next channel</button></div>`,
+    (el) => {
+      const list = el.querySelector('#m-all-list'); const st = el.querySelector('#m-all-st'); const btn = el.querySelector('#m-all-next');
+      const draw = () => { list.innerHTML = added.map((c) => `<div>✓ ${esc(c.title)}${c.existed ? ' (already connected, refreshed)' : ''}</div>`).join(''); };
+      btn.onclick = async () => {
+        if (busy) return; busy = true; btn.disabled = true; st.innerHTML = '<span class="x-spin"></span> Waiting for Google…';
+        try {
+          const ch = await dp.call('accounts:connectYouTube');
+          if (added.some((x) => x.id === ch.id)) st.textContent = `"${ch.title}" was already added. Pick a different channel next time.`;
+          else { added.push(ch); st.textContent = `${added.length} channel(s) done. Click Next channel for the next one, or Done.`; }
+          draw();
+        } catch (e) { st.textContent = e.code === 'CANCELED' ? 'Google window closed. Click Next channel to continue.' : (e.message || String(e)); }
+        busy = false; btn.disabled = false; btn.textContent = 'Next channel';
+      };
+    });
   }
   async function connectFacebook() {
     if (!S.cfg.facebookReady) return showError({ action: 'setup', message: 'Connecting Facebook requires a Facebook App ID (one-time). Paste it in Settings > Developer setup.' });
