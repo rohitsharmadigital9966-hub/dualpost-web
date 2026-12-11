@@ -97,6 +97,26 @@ async function studioUi(kind, cfg, videoId) {
     el.dispatchEvent(new Event('input', { bubbles: true, composed: true })); el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
   }
   const fail = (step, error, extra) => ({ ok: false, step, error, ...(extra || {}) });
+  // deep elementFromPoint (through shadow roots) + click at an element's centre: Studio's template tiles react to the thumbnail, not the label
+  const deepAt = (x, y) => { let el = document.elementFromPoint(x, y); while (el && el.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(x, y); if (!inner || inner === el) break; el = inner; } return el; };
+  async function clickAt(el) {
+    el.scrollIntoView({ block: 'center' }); await sleep(300);
+    const r = el.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    const t = deepAt(x, y) || el;
+    for (const ty of ['pointerover', 'mouseover', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) t.dispatchEvent(new MouseEvent(ty, { bubbles: true, composed: true, cancelable: true, clientX: x, clientY: y, view: window }));
+  }
+  // a template tile = the smallest ancestor of its label that also holds the picture (taller than ~80px)
+  async function clickTile(label, alt) {
+    let tile = label; for (let i = 0; i < 6 && tile.parentElement; i++) { const h = tile.getBoundingClientRect().height; if (h > 80) break; tile = tile.parentElement || (tile.getRootNode() && tile.getRootNode().host) || tile; }
+    const lr = label.getBoundingClientRect(); const tr = tile.getBoundingClientRect();
+    if (alt) { // click the picture area just above the label
+      const x = lr.left + lr.width / 2, y = Math.max(tr.top + 10, lr.top - 60);
+      const t = deepAt(x, y) || tile; for (const ty of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) t.dispatchEvent(new MouseEvent(ty, { bubbles: true, composed: true, cancelable: true, clientX: x, clientY: y, view: window }));
+      return;
+    }
+    const c = tile.matches && tile.matches(CLICKABLE) ? tile : (all(tile).find((x) => x.matches && x.matches(CLICKABLE + ', [tabindex]') && vis(x)) || tile);
+    await clickAt(c);
+  }
   const topDialog = () => { const ds = all().filter((el) => el.matches && el.matches('tp-yt-paper-dialog, ytcp-dialog, [role=dialog], ytve-modal-host, ytcp-uploads-dialog') && vis(el)); return ds[ds.length - 1] || null; };
   const procText = /(still )?process|available (after|once)|not available yet|wait until/i;
   // pick a video (by its thumbnail URL i.ytimg.com/vi/<id>/) or a playlist (by title) in Studio's "select" dialogs
@@ -153,10 +173,12 @@ async function studioUi(kind, cfg, videoId) {
       const tplRe = cfg.template === 'playlist' ? /1 playlist,? ?1 subscribe|playlist.*subscribe/i : /1 video,? ?1 subscribe/i;
       const tpl = await waitFor(() => findBtn(tplRe, editor) || all(editor).find((el) => vis(el) && tplRe.test(txt(el)) && txt(el).length < 60), 8000);
       if (!tpl) return fail('template', `The template "${cfg.template === 'playlist' ? '1 playlist, 1 subscribe' : '1 video, 1 subscribe'}" was not found.`);
-      click(tpl.closest(CLICKABLE) || tpl); await sleep(2000);
+      await clickTile(tpl); await sleep(2000);
+      if (!findBtn(/^save$/i, document) && !findBtn(/^undo$/i, document)) { await clickTile(tpl, true); await sleep(2000); }
       if (cfg.template === 'best' || cfg.template === 'video') {
-        const el = all(editor).find((x) => vis(x) && /^(ytve-endscreen-element|ytve-element)/i.test(x.tagName) && /video/i.test(txt(x))) || findBtn(/^(video|most recent upload|best for viewer)/i, editor);
-        if (el) { click(el); await sleep(1200); }
+        const el = all(editor).find((x) => vis(x) && /^(ytve-endscreen-element|ytve-element)/i.test(x.tagName) && /video/i.test(txt(x))) || findBtn(/^(video|most recent upload|best for viewer)/i, editor)
+          || all(editor).filter((x) => vis(x) && /^(video|most recent upload|best for viewer)$/i.test(txt(x))).pop();
+        if (el) { await clickAt(el); await sleep(1500); }
         if (cfg.template === 'best') { const r = findBtn(/best for viewer/i, topDialog() || editor); if (r) { click(r); await sleep(800); } }
         else {
           const r = findBtn(/choose specific video/i, topDialog() || editor); if (!r) return fail('template video', '"Choose specific video" was not found.');
