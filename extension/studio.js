@@ -1,4 +1,4 @@
-// DualPost Studio Helper 1.6.0: YouTube Studio steps that have no public API (end screen, cards, community post).
+// DualPost Studio Helper 1.7.0: YouTube Studio steps that have no public API (end screen, cards, community post).
 // Loaded by sw.js (importScripts). Everything runs in a minimized tab of the user's own signed-in Chrome; nothing leaves the PC.
 // The page sends { op|type: 'studio-endscreen' | 'studio-cards' | 'studio-community', channelId, videoId, config }.
 // Reply: { ok: true } | { ok: false, processing: true } | { ok: false, error, step, retry? }.
@@ -180,6 +180,78 @@ async function sdCommunity(tabId, channelId, ctx, config) {
   const r = await sdRun(tabId, communityUi, [config, channelId]);
   return r || { ok: false, error: 'No result from the YouTube page.', step: 'run', retry: true };
 }
+
+// ===================== 1.7.0: upload through the YouTube Studio upload dialog =====================
+// The DualPost page streams the file over a port (base64 chunks); the Studio tab rebuilds it and drops it into Studio's own
+// file picker, then the dialog is filled step by step (Rights management, Monetization, Ad suitability) while the file uploads.
+function sdRecv() {
+  if (window.__dpRecv) return; window.__dpRecv = { parts: [] };
+  chrome.runtime.onMessage.addListener((m, s, r) => {
+    if (!m) return;
+    if (m.dpChunk) { const b = atob(m.b64); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); window.__dpRecv.parts.push(u); r({ ok: true }); return; }
+    if (m.dpFile) {
+      const f = new File(window.__dpRecv.parts, m.name || 'video.mp4', { type: m.type || 'video/mp4' }); window.__dpRecv.parts = [];
+      const deep = (root) => { for (const el of root.querySelectorAll('*')) { if (el.tagName === 'INPUT' && el.type === 'file') return el; if (el.shadowRoot) { const x = deep(el.shadowRoot); if (x) return x; } } return null; };
+      const inp = deep(document);
+      if (!inp) { r({ ok: false, error: 'Studio file picker not found' }); return; }
+      const dt = new DataTransfer(); dt.items.add(f); inp.files = dt.files;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      r({ ok: true, size: f.size }); return;
+    }
+    if (m.dpReset) { window.__dpRecv.parts = []; r({ ok: true }); }
+  });
+}
+function sdUpProgress() {
+  const d = [...document.querySelectorAll('ytcp-uploads-dialog')].pop(); const t = ((d && d.innerText) || '').replace(/\s+/g, ' ');
+  const m = t.match(/upload(?:ing)?\s*(\d{1,3})\s*%/i); return { pct: m ? Number(m[1]) : (/upload(ed)? complete|processing|checks complete/i.test(t) ? 100 : null), text: (t.match(/(upload[^.]{0,60}|processing[^.]{0,40})/i) || [''])[0] };
+}
+chrome.runtime.onConnectExternal.addListener((port) => {
+  if (port.name !== 'dp-studio-upload') return;
+  let meta = null; let tabId = null; let gone = false; let release = null; let poll = null; let busy = false;
+  port.onDisconnect.addListener(() => { gone = true; clearInterval(poll); if (release && !busy) { release(); release = null; } });
+  const post = (m) => { if (!gone) try { port.postMessage(m); } catch (_) {} };
+  const fail = (e) => { post({ error: String((e && e.message) || e) }); clearInterval(poll); if (release) { release(); release = null; } };
+  port.onMessage.addListener(async (m) => {
+    try {
+      if (m.start) {
+        meta = m.start;
+        if (!/^UC[\w-]{22}$/.test(String(meta.channelId || ''))) return fail('Invalid channel ID.');
+        // take the Studio tab for the whole upload (other Studio steps wait)
+        sdQueued += 1; clearTimeout(sdIdle);
+        let rel; const hold = new Promise((r) => { rel = r; });
+        release = () => { rel(); };
+        const prev = sdChain; sdChain = prev.then(() => hold).catch(() => {}).then(() => { sdQueued -= 1; if (sdQueued <= 0) { sdQueued = 0; clearTimeout(sdIdle); sdIdle = setTimeout(sdClose, 10000); } });
+        await prev.catch(() => {});
+        if (gone) return;
+        tabId = await sdTabId(); await sdFocus();
+        let ctx = await sdOpenChannel(tabId, meta.channelId);
+        if (!ctx.ok) return fail(ctx.error);
+        sdCtx = { ...ctx, channelId: meta.channelId, at: Date.now() };
+        const href = await sdNav(tabId, `https://studio.youtube.com/channel/${meta.channelId}/videos/upload?d=ud` + (ctx.au == null ? '' : `&authuser=${ctx.au}`));
+        if (isLoginUrl(href)) return fail('YouTube Studio asked for a sign-in in this Chrome.');
+        await sleep(2500);
+        await chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: sdRecv });
+        await chrome.tabs.sendMessage(tabId, { dpReset: 1 });
+        post({ ready: true });
+      } else if (m.chunk != null) {
+        const r = await chrome.tabs.sendMessage(tabId, { dpChunk: 1, b64: m.chunk });
+        if (!r || !r.ok) return fail('The Studio tab did not accept the file data.');
+        post({ ack: m.i });
+      } else if (m.end) {
+        const r = await chrome.tabs.sendMessage(tabId, { dpFile: 1, name: meta.name, type: meta.type });
+        if (!r || !r.ok) return fail((r && r.error) || 'Could not hand the file to Studio.');
+        post({ stage: 'Studio: file received, filling the upload dialog…' });
+        poll = setInterval(async () => { const p = await main(tabId, sdUpProgress).catch(() => null); if (p) post({ progress: p.pct, text: p.text }); }, 3000);
+        await sdFocus(); busy = true;
+        const res = await sdRun(tabId, studioUi, ['wizard', meta.cfg || {}, '']);
+        busy = false;
+        clearInterval(poll); sdDetach();
+        post({ done: true, result: res || { ok: false, error: 'No result from the Studio page.' } });
+        if (release) { release(); release = null; }
+      }
+    } catch (e) { fail(e); }
+  });
+});
 
 // ===================== 1.6.0: Teach once (record the user's own Save, replay it for every new video) =====================
 const LEARN_OPS = new Set(['studio-learn', 'studio-learn-stop', 'studio-learn-get', 'studio-learn-clear', 'studio-learn-state']);
@@ -425,11 +497,63 @@ async function studioUi(kind, cfg, videoId) {
 
 
   // ---------- Monetization On + Ad suitability ("None of the above") ----------
+  // 1.7.0: the Studio upload dialog, step by step, the way it is done by hand: Details -> Rights management -> Monetization ->
+  // Ad suitability -> Video elements -> Checks -> Visibility (Private; the app sets the final visibility / schedule afterwards).
+  async function wizard() {
+    const out = { videoId: '', rights: '', monetization: '', suitability: '' };
+    const dlg = () => all().find((el) => el.tagName === 'YTCP-UPLOADS-DIALOG' && vis(el)) || topDialog();
+    const box = (sel) => { const d = dlg(); return d && (d.querySelector(sel) || all(d).find((x) => x.matches && x.matches(sel))); };
+    const vidId = () => { const d = dlg(); if (!d) return ''; const a = all(d).find((x) => x.tagName === 'A' && /youtu\.be\/|watch\?v=|\/shorts\/|\/video\//.test(x.href || '')); const m = a && String(a.href).match(/(?:youtu\.be\/|v=|shorts\/|video\/)([\w-]{11})/); return m ? m[1] : ''; };
+    const t0 = await waitFor(() => box('#title-textarea #textbox') || box('#textbox'), 90000, 500);
+    if (!t0) return fail('upload dialog', 'The Studio upload dialog did not open after choosing the file.');
+    const typeBox = async (el, v) => { if (!el || v == null) return; await clickAt(el); el.focus(); document.execCommand('selectAll', false); document.execCommand('delete', false); await sleep(150); if (!(await trustedType(v, false))) { document.execCommand('insertText', false, v); } await sleep(300); };
+    if (cfg.title) await typeBox(box('#title-textarea #textbox') || t0, String(cfg.title).slice(0, 100));
+    if (cfg.description) await typeBox(box('#description-textarea #textbox'), String(cfg.description).slice(0, 5000));
+    const kids = box(`tp-yt-paper-radio-button[name="${cfg.madeForKids ? 'VIDEO_MADE_FOR_KIDS_MFK' : 'VIDEO_MADE_FOR_KIDS_NOT_MFK'}"]`);
+    if (kids && kids.getAttribute('aria-checked') !== 'true') { await clickAt(kids); await sleep(500); }
+    const next = () => box('#next-button');
+    const done = new Set();
+    const text = () => ((dlg() || document.body).innerText || '');
+    for (let guard = 0; guard < 14; guard++) {
+      out.videoId = out.videoId || vidId();
+      await sleep(1500);
+      const T = text();
+      const priv = box('tp-yt-paper-radio-button[name="PRIVATE"]');
+      if (priv && vis(priv)) {
+        if (priv.getAttribute('aria-checked') !== 'true') { await clickAt(priv); await sleep(600); }
+        out.videoId = out.videoId || vidId();
+        // wait for the file to finish uploading in this tab before Save (closing the tab earlier would stop the upload)
+        const upDone = await waitFor(() => { const f = (dlg() && (dlg().querySelector('ytcp-video-upload-progress, .progress-label') || {}).innerText) || text(); return /upload(ed)? complete|processing|checks complete|finished|\b100%/i.test(f) && !/uploading \d+%/i.test(f) ? true : null; }, 3 * 60 * 60 * 1000, 2000);
+        if (!upDone) return { ...fail('upload', 'The upload did not finish in Studio.'), ...out };
+        const sv = box('#done-button');
+        if (!sv) return { ...fail('save', 'The Save button of the upload dialog was not found.'), ...out };
+        await clickAt(sv); await sleep(4000);
+        out.videoId = out.videoId || vidId();
+        const cl = all().find((x) => vis(x) && /^(close)$/i.test(txt(x)) && x.matches && x.matches(CLICKABLE)); if (cl) { click(cl); await sleep(800); }
+        return { ok: true, ...out };
+      }
+      if (!done.has('suit') && /none of the above/i.test(T) && /ad suitability|rate your video|recreational drugs/i.test(T)) {
+        done.add('suit');
+        if (cfg.suitability !== false) { const r = await studioUi('monetize', { __inWizard: true, monetize: false, suitability: true }); if (r && !r.ok) return { ...r, ...out }; out.suitability = 'None of the above'; }
+      } else if (!done.has('rights') && /asset type/i.test(T) && /artists/i.test(T)) {
+        done.add('rights');
+        if (cfg.rights) { const r = await studioUi('rights', { ...cfg.rights, __noSave: true }); if (r && !r.ok) return { ...r, ...out }; out.rights = 'filled'; }
+      } else if (!done.has('mon') && /monetization/i.test(T) && (/upload policy/i.test(T) || /\b(on|off)\b/i.test(T)) && !/asset type/i.test(T) && !/none of the above/i.test(T)) {
+        done.add('mon');
+        if (cfg.monetize !== false) { const r = await studioUi('monetize', { __inWizard: true, monetize: true, suitability: false }); if (r && !r.ok) return { ...r, ...out }; out.monetization = (r && r.result && r.result.monetization) || 'On'; }
+      }
+      const n = await waitFor(() => { const b = next(); return b && vis(b) && !disabled(b) ? b : null; }, 60000, 500);
+      if (!n) { const err = all(dlg() || document).find((x) => vis(x) && /error|required/i.test(String(x.className || '') + ' ' + (x.innerText || '').slice(0, 60)) && (x.innerText || '').trim().length > 3 && (x.innerText || '').length < 200); return { ...fail('next', 'Studio did not allow Next' + (err ? ': ' + err.innerText.trim().slice(0, 160) : ' (a required field is empty).')), ...out }; }
+      await clickAt(n); await sleep(1800);
+    }
+    return { ...fail('upload dialog', 'Too many steps in the upload dialog.'), ...out };
+  }
+  if (kind === 'wizard') return wizard();
   if (kind === 'monetize') {
-    const navM = all().find((el) => el.tagName === 'A' && /\/monetization/i.test(el.getAttribute('href') || '')) || findBtn(/^(monetization|earn)$/i, document, { allowDisabled: true });
+    const navM = cfg.__inWizard ? document.body : all().find((el) => el.tagName === 'A' && /\/monetization/i.test(el.getAttribute('href') || '')) || findBtn(/^(monetization|earn)$/i, document, { allowDisabled: true });
     if (!navM) return fail('monetization tab', 'The Monetization tab was not found for this video (channel not in the YouTube Partner Program, or not allowed for this account).');
-    if (disabled(navM)) return { ok: false, processing: true, error: 'Monetization is not available yet (video processing).' };
-    await clickAt(navM); await sleep(2500);
+    if (!cfg.__inWizard) { if (disabled(navM)) return { ok: false, processing: true, error: 'Monetization is not available yet (video processing).' };
+    await clickAt(navM); await sleep(2500); }
     const body = () => document.body.innerText || '';
     if (/still processing|processing (is )?not (yet )?complete|available after processing/i.test(body()) && !findBtn(/^(on|off)$/i, document)) return { ok: false, processing: true, error: 'Video still processing.' };
     const result = { monetization: '', suitability: '' };
@@ -437,7 +561,7 @@ async function studioUi(kind, cfg, videoId) {
     // the saved Rights management policy decides it. "No policy saved" means Rights management was not saved yet.
     await waitFor(() => /ways to earn|upload policy|monetiz/i.test(body()), 10000);
     if (/set via upload policy/i.test(body())) {
-      if (/no policy saved/i.test(body())) return fail('monetization', 'Monetization follows the upload policy, and Studio says "No policy saved": Rights management is not saved for this video yet.', { retry: true });
+      if (/no policy saved/i.test(body()) && !cfg.__inWizard) return fail('monetization', 'Monetization follows the upload policy, and Studio says "No policy saved": Rights management is not saved for this video yet.', { retry: true });
       result.monetization = 'On (upload policy)';
       cfg = { ...cfg, monetize: false };
     }
@@ -469,7 +593,7 @@ async function studioUi(kind, cfg, videoId) {
       if (!result.monetization) result.monetization = 'On';
     }
     if (cfg.suitability !== false) {
-      const tab = findBtn(/ad suitability/i, document);
+      const tab = cfg.__inWizard ? null : findBtn(/ad suitability/i, document);
       if (tab) { click(tab); await sleep(2000); }
       const rated = /(rating submitted|you.ve submitted|thanks for (rating|submitting))/i.test(body());
       if (!rated) {
@@ -486,6 +610,7 @@ async function studioUi(kind, cfg, videoId) {
         }
       if (!result.suitability) result.suitability = 'None of the above';
     }
+    if (cfg.__inWizard) return { ok: true, result };
     const sv = findBtn(/^save$/i, document);
     if (sv) { await clickAt(sv); await sleep(3500); const conf = topDialog() && findBtn(/^(save|confirm|ok)$/i, topDialog()); if (conf) { click(conf); await sleep(2500); } }
     const err = all().find((el) => vis(el) && /^ytcp-toast|tp-yt-paper-toast/i.test(el.tagName) && /(error|couldn|can't|failed)/i.test(txt(el)));
@@ -588,6 +713,7 @@ async function studioUi(kind, cfg, videoId) {
     let er = inlineErr();
     if (er) return fail('rights fields', 'Studio: ' + ((er.innerText || er.getAttribute('aria-label') || 'a field is invalid').trim().slice(0, 200)));
     if (cfg.artists && cfg.artists.length && !chipsOf(/^artists?/i).length) return fail('Artists', 'Artists are still empty in Studio, so Save would be refused.');
+    if (cfg.__noSave) return { ok: true, artists: chipsOf(/^artists?/i) }; // 1.7.0: inside the upload dialog (Next saves it)
     const se = await save('rights save'); if (se) return se;
     await sleep(1500);
     // Studio may ask to confirm the upload policy / ownership change
