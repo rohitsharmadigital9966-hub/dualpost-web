@@ -1,4 +1,4 @@
-// DualPost Studio Helper 1.3.0 — runs commands on YouTube Studio in your normal Chrome, for:
+// DualPost Studio Helper 1.4.0 — runs commands on YouTube Studio (and, since 1.4.0, ST Digital cms.stdigital.in) in your normal Chrome, for:
 //  1. the DualPost desktop app (local bridge on 127.0.0.1, long-poll; unchanged since 1.2.0), and
 //  2. the DualPost web page (chrome.runtime.onMessageExternal; only the origins in manifest "externally_connectable").
 // No password or cookie ever leaves your PC: Studio data goes only to the DualPost app / the DualPost tab in this Chrome.
@@ -32,7 +32,7 @@ async function start(port, token, triggerTab) {
       try { const r = await fetch(`${base}/next?t=${token}`); if (r.status === 403) break; cmd = await r.json(); fails = 0; }
       catch (_) { if (++fails > 5) break; await sleep(1500); continue; }
       if (!cmd || cmd.op === 'idle') continue;
-      if (cmd.op === 'bye') break;
+      if (cmd.op === 'bye') { stClose(); break; }
       let out;
       try { out = { id: cmd.id, ok: true, value: await run(tabId, cmd) }; }
       catch (e) { out = { id: cmd.id, ok: false, error: String((e && e.message) || e) }; }
@@ -46,7 +46,7 @@ async function start(port, token, triggerTab) {
 
 // ---------- web page (externally_connectable) ----------
 // The DualPost web page sends the same commands as the desktop bridge; they run in one minimized worker tab.
-const WEB_OPS = new Set(['hello', 'ping', 'ver', 'nav', 'href', 'cfg', 'loginForm', 'call', 'dom', 'next', 'bye']);
+const WEB_OPS = new Set(['hello', 'ping', 'ver', 'nav', 'href', 'cfg', 'loginForm', 'call', 'dom', 'next', 'bye', 'st']);
 const WEB_NAV = /^https:\/\/studio\.youtube\.com\//;
 let webWin = null; let webTab = null; let webIdle = null;
 async function webTabId() {
@@ -60,6 +60,7 @@ async function webRun(msg) {
   if (msg.op === 'hello') return { version: chrome.runtime.getManifest().version, id: chrome.runtime.id, desktopBridge: running };
   if (msg.op === 'bye') { webClose(); return true; }
   if (msg.op === 'ping' || msg.op === 'ver') return run(null, msg);
+  if (msg.op === 'st') return stRun(msg);
   if (msg.op === 'nav' && !WEB_NAV.test(String(msg.url || ''))) throw new Error('nav: only studio.youtube.com is allowed');
   clearTimeout(webIdle); webIdle = setTimeout(webClose, 10 * 60 * 1000);
   return run(await webTabId(), msg);
@@ -94,9 +95,57 @@ async function run(tabId, cmd) {
     case 'loginForm': return main(tabId, () => !!document.querySelector('input[type=email],input[type=password],#identifierId,[data-identifier]'));
     case 'call': return main(tabId, pageCall, [cmd.ep, cmd.body, cmd.key || '']);
     case 'dom': return main(tabId, pageDom);
+    case 'st': return stRun(cmd);
     case 'next': return main(tabId, () => { const b = document.querySelector('#navigate-after:not([disabled]), ytcp-icon-button#navigate-after:not([aria-disabled="true"])'); if (!b) return false; b.click(); return true; });
     default: throw new Error('unknown op ' + cmd.op);
   }
+}
+
+// ---------- ST Digital (v1.4.0) ----------
+// fetch() runs inside a cms.stdigital.in tab, so the user's own ST login (cookies) is used; no password is stored anywhere.
+// Only two API paths are allowed: list (GET) and create claim-release request (POST).
+const ST_ORIGIN = 'https://cms.stdigital.in';
+const ST_API = 'https://api.stdigital.in/';
+const ST_GET = /^youtube-claim\/index\?[A-Za-z0-9%=&_.-]*$/;
+const ST_POST = /^youtube-claim\/create\/$/;
+let stWin = null; let stTab = null; let stIdle = null;
+async function stTabId() {
+  if (stTab != null) { try { await chrome.tabs.get(stTab); return stTab; } catch (_) { stTab = null; stWin = null; } }
+  const w = await chrome.windows.create({ url: 'about:blank', state: 'minimized', focused: false });
+  stWin = w.id; stTab = w.tabs[0].id; return stTab;
+}
+function stClose() { clearTimeout(stIdle); const w = stWin; stWin = null; stTab = null; if (w != null) chrome.windows.remove(w).catch(() => {}); }
+chrome.windows.onRemoved.addListener((id) => { if (id === stWin) { stWin = null; stTab = null; } });
+async function stRun(cmd) {
+  const method = cmd.method === 'POST' ? 'POST' : 'GET'; const path = String(cmd.path || '');
+  if (!(method === 'GET' ? ST_GET : ST_POST).test(path)) throw new Error('st: path not allowed');
+  clearTimeout(stIdle); stIdle = setTimeout(stClose, 5 * 60 * 1000);
+  const tabId = await stTabId();
+  let t = await chrome.tabs.get(tabId);
+  if (!String(t.url || '').startsWith(ST_ORIGIN + '/')) {
+    const w = waitLoaded(tabId, 45000); await chrome.tabs.update(tabId, { url: ST_ORIGIN + '/' }); await w; await sleep(1500);
+    t = await chrome.tabs.get(tabId);
+  }
+  const href = String(t.url || '');
+  if (!href.startsWith(ST_ORIGIN + '/')) return { status: 0, href, error: 'cms.stdigital.in did not open' };
+  const r = await main(tabId, stFetch, [ST_API + path, method, method === 'POST' ? JSON.stringify(cmd.body || {}) : null]);
+  return { ...(r || { status: 0 }), href: (await chrome.tabs.get(tabId)).url };
+}
+// runs inside cms.stdigital.in (same as the panel's own axios withCredentials calls)
+async function stFetch(url, method, body) {
+  const go = async (bearer) => {
+    const h = { Accept: 'application/json' }; if (body) h['Content-Type'] = 'application/json'; if (bearer) h.Authorization = 'Bearer ' + bearer;
+    const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 25000);
+    try { const r = await fetch(url, { method, credentials: 'include', headers: h, body: body || undefined, signal: ctl.signal }); let json = null; try { json = await r.json(); } catch (_) {} return { status: r.status, json }; }
+    catch (e) { return { status: 0, error: String((e && e.message) || e) }; } finally { clearTimeout(tm); }
+  };
+  let r = await go('');
+  if (r.status === 401) { // the panel may keep a token in localStorage instead of a cookie: retry once with it
+    let tok = '';
+    try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); const v = localStorage.getItem(k) || ''; if (/token/i.test(k) && /^[\w-]+\.[\w-]+\.[\w-]+$/.test(v.replace(/^"|"$/g, ''))) { tok = v.replace(/^"|"$/g, ''); break; } } } catch (_) {}
+    if (tok) r = await go(tok);
+  }
+  return r;
 }
 
 // ----- these functions run inside the Studio page -----

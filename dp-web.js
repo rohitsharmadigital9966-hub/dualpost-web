@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '1.6.4-web';
+  const VERSION = '1.6.5-web';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -173,18 +173,18 @@
     });
     return gisP;
   }
-  function requestToken({ prompt, hint }) {
+  function requestToken({ prompt, hint, scopes, need }) {
     return new Promise((resolve, reject) => {
       const cid = clientId();
       if (!cid) return reject(AppError('Google Client ID is not set. Paste it in Settings > Developer setup.', 'NO_CONFIG', 'setup'));
       let tc;
       try {
         tc = google.accounts.oauth2.initTokenClient({
-          client_id: cid, scope: SCOPES.join(' '), include_granted_scopes: true, hint: hint || undefined,
+          client_id: cid, scope: (scopes || SCOPES).join(' '), include_granted_scopes: !scopes, hint: hint || undefined,
           callback: (r) => {
             if (!r || r.error) return reject(AppError(r && r.error === 'access_denied' ? 'Permission was denied. Click Connect again and choose Allow.' : 'Google sign-in failed: ' + ((r && (r.error_description || r.error)) || 'unknown'), 'AUTH_FAILED'));
-            const ok = google.accounts.oauth2.hasGrantedAllScopes ? google.accounts.oauth2.hasGrantedAllScopes(r, SCOPES[0], SCOPES[1]) : true;
-            if (!ok) return reject(AppError('Please allow all the YouTube permissions (tick every box) and try again.', 'SCOPES'));
+            const ok = google.accounts.oauth2.hasGrantedAllScopes ? google.accounts.oauth2.hasGrantedAllScopes(r, ...(need || [SCOPES[0], SCOPES[1]])) : true;
+            if (!ok) return reject(AppError(scopes ? 'Please allow "Send email on your behalf" and try again.' : 'Please allow all the YouTube permissions (tick every box) and try again.', 'SCOPES'));
             resolve(r);
           },
           error_callback: (e) => {
@@ -283,9 +283,11 @@
   function clearReconnect(chId) { const w = waiters.get(chId); if (!w) return; clearTimeout(w.timer); w.el.remove(); waiters.delete(chId); }
 
   // ---------- YouTube API ----------
-  async function apiError(r, platform) {
+  async function apiError(r, platform) { const e = await apiError0(r, platform); if (r.__reason) e.reason = r.__reason; return e; }
+  async function apiError0(r, platform) {
     let data = null; try { data = await r.json(); } catch (_) {}
-    const g = data && data.error; const reason = g && g.errors && g.errors[0] && g.errors[0].reason;
+    const g = data && data.error; const reason = g && g.errors && g.errors[0] && g.errors[0].reason; r.__reason = reason || '';
+    if (reason === 'accountDelegationForbidden') return AppError('This Google login is not allowed to change this channel\'s banner (accountDelegationForbidden). Reconnect with the channel owner / manager account.', 'DELEGATION', 'reconnect', { status: r.status });
     const raw = (g && g.message) || (data && data.error_description) || `HTTP ${r.status}`;
     if (r.status === 401) return AppError('Your YouTube login has expired. Go to Accounts and click Reconnect.', 'AUTH', 'reconnect', { status: 401 });
     if (reason === 'quotaExceeded' || reason === 'uploadLimitExceeded') return AppError('YouTube daily upload limit/quota reached. Please try again tomorrow.', 'QUOTA', null, { status: r.status });
@@ -804,7 +806,26 @@
     try { w.opener = null; } catch (_) {}
     return { cut };
   }
+  // ---------- ST Digital (cms.stdigital.in) via the Helper extension 1.4.0 (user's own Chrome login, no password stored) ----------
+  const STW = () => window.STText;
+  const ST_EXT_MIN = '1.4.0';
+  async function stCall() {
+    const st = await extCheck();
+    if (!st.ok) { showExtCard(true); throw AppError(st.error || MSG_NO_EXT, 'NO_EXTENSION'); }
+    if (verLt(st.version, ST_EXT_MIN)) { showExtCard(true); throw AppError(`ST Digital needs the DualPost Studio Helper extension ${ST_EXT_MIN} (installed: ${st.version}). Download it from the setup card, remove the old one and Load unpacked again.`, 'EXT_OLD'); }
+    return (method, path, body) => extSend({ op: 'st', method, path, body }, 60000).catch((e) => ({ status: 0, error: String((e && e.message) || e) }));
+  }
+  async function stRun(fn) {
+    if (crRunning) throw AppError('A claims refresh is running. Please wait for it to finish.', 'BUSY');
+    crRunning = true;
+    try { emit('st:progress', { running: true, text: 'Connecting to your Chrome (DualPost Helper extension)…' }); return await fn(await stCall()); }
+    finally { crRunning = false; emit('st:progress', { running: false }); }
+  }
   const CRH = {
+    'st:list': () => stRun(async (call) => { const docs = await STW().listAll(call); emit('copyright:update', crStore.stApply(docs, [])); return { docs }; }),
+    'st:send': (items) => stRun(async (call) => { const r = await STW().sendMany(call, items || [], (p) => emit('st:progress', { running: true, ...p })); emit('copyright:update', crStore.stApply(r.docs, r.results)); return r; }),
+    'st:open': () => { window.open(STW().CMS_URL, '_blank', 'noopener'); return true; },
+    'copyright:stSet': (key, patch) => { const c = crStore.stSet(key, patch); emit('copyright:update', crStore.view()); return c; },
     'copyright:get': () => ({ ...crStore.view(), running: crRunning, ext: { ...extState } }),
     'copyright:refresh': (ids) => refreshClaims(ids),
     'copyright:addManual': (input) => { const c = crStore.addManual(input || {}); emit('copyright:update', crStore.view()); return c; },
@@ -862,6 +883,83 @@
   }
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+  // ---------- Channel Art (v1.6.5-web): channelBanners.insert, then verify / channels.update with the full brandingSettings ----------
+  const BANNER_URL = 'https://www.googleapis.com/upload/youtube/v3/channelBanners/insert';
+  async function applyBanner(o) {
+    const chId = o.channelId; const bytes = o.bytes;
+    if (!bytes || !bytes.length) throw AppError('No image selected.', 'NO_IMAGE');
+    if (bytes.length > 6 * 1024 * 1024) throw AppError('The image is larger than 6 MB. Use "Fit to 2560x1440" to make it smaller.', 'TOO_BIG');
+    const mime = o.mime === 'image/png' ? 'image/png' : 'image/jpeg';
+    const blob = new Blob([bytes], { type: mime }); const notes = [];
+    const ins = (withId) => yfetch(chId, 'POST', `${BANNER_URL}?${withId ? 'channelId=' + encodeURIComponent(chId) + '&' : ''}uploadType=media`, blob, { 'Content-Type': mime });
+    let r;
+    try { r = await ins(true); } catch (e) {
+      if (!(e.reason === 'accountDelegationForbidden' || (e.status === 400 && /channelId/i.test(e.message)))) throw e;
+      const me = await yfetch(chId, 'GET', `${API}/channels?part=id&mine=true`);
+      if (!(me && me.items && me.items[0] && me.items[0].id === chId)) throw e;
+      notes.push('channelId parameter refused; retried for the token\'s own channel');
+      r = await ins(false);
+    }
+    const url = r && r.url; if (!url) throw AppError('YouTube did not return a banner URL.', 'NO_URL');
+    // web tokens always carry the youtube scope (required at sign-in), so the verify / update step can run
+    let g;
+    try { g = await yfetch(chId, 'GET', `${API}/channels?part=brandingSettings&id=${encodeURIComponent(chId)}`); }
+    catch (e) { if (e.status === 403) return { url, set: 'insert', verified: false, notes: notes.concat('could not read brandingSettings; insert sets the banner') }; throw e; }
+    const item = g && g.items && g.items[0];
+    if (!item) return { url, set: 'insert', verified: false, notes: notes.concat('channel not returned by channels.list') };
+    const bs = item.brandingSettings || {};
+    if (bs.image && bs.image.bannerExternalUrl === url) return { url, set: 'insert', verified: true, notes };
+    try { await yfetch(chId, 'PUT', `${API}/channels?part=brandingSettings`, { id: chId, brandingSettings: { ...bs, image: { ...(bs.image || {}), bannerExternalUrl: url } } }); }
+    catch (e) { if (e.status === 403 && /insufficient|forbidden/i.test((e.reason || '') + e.message)) return { url, set: 'insert', verified: false, notes: notes.concat('channels.update not permitted; insert sets the banner') }; throw e; }
+    return { url, set: 'update', verified: true, notes };
+  }
+
+  // ---------- Gmail sender accounts (v1.6.5-web): separate GIS token (gmail.send + openid email), never mixed with YouTube ----------
+  const MT = () => window.MailText;
+  let gmail = ls.get('gmail', { accounts: [], from: '' }); // accounts: [{email, token, expiresAt, connectedAt}]
+  const saveGmail = () => ls.set('gmail', gmail);
+  function gmailList() { if (!gmail.accounts.some((a) => a.email === gmail.from)) gmail.from = gmail.accounts[0] ? gmail.accounts[0].email : ''; return { accounts: gmail.accounts.map((a) => ({ email: a.email, connectedAt: a.connectedAt })), from: gmail.from }; }
+  async function gmailToken(hint, prompt) {
+    await loadGis();
+    const r = await requestToken({ prompt: prompt == null ? 'select_account' : prompt, hint, scopes: MT().SCOPES, need: [MT().SCOPES[0]] });
+    let email = '';
+    try { const u = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + r.access_token } }); if (u.ok) email = (await u.json()).email || ''; } catch (_) {}
+    if (!email) throw AppError('Could not read the Gmail address of this account. Try Connect Gmail again.', 'NO_EMAIL');
+    return { email, token: r.access_token, expiresAt: Date.now() + (Number(r.expires_in) || 3600) * 1000 };
+  }
+  async function gmailConnect() {
+    const t = await gmailToken('', 'select_account');
+    const prev = gmail.accounts.find((a) => a.email === t.email) || {};
+    gmail.accounts = gmail.accounts.filter((a) => a.email !== t.email).concat([{ ...t, connectedAt: prev.connectedAt || nowIso() }]);
+    if (!gmail.from) gmail.from = t.email; saveGmail();
+    return { email: t.email, ...gmailList() };
+  }
+  async function gmailSend(o) {
+    const from = o.from || gmailList().from;
+    const acc = gmail.accounts.find((a) => a.email === from);
+    if (!acc) throw AppError('Connect a Gmail account first (Copyright > Email account > Connect Gmail).', 'NO_GMAIL', 'connect-gmail');
+    const to = MT().parseAddressList(o.to); if (!to) throw AppError('Enter a valid email address (e.g. name@company.com).', 'BAD_TO');
+    if (!String(o.subject || '').trim()) throw AppError('Enter a subject.', 'NO_SUBJECT');
+    const raw = MT().rawFor({ from, to, subject: o.subject, body: o.body });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!acc.token || acc.expiresAt - Date.now() < 60 * 1000) {
+        let t; try { t = await gmailToken(acc.email, ''); } catch (e) { if (e.code === 'POPUP_BLOCKED') throw AppError('Gmail sign-in needs a click: press Send again (or ↻ next to the email account).', 'AUTH', 'reconnect-gmail'); throw e; }
+        if (t.email !== acc.email) throw AppError(`You signed in as ${t.email}, but this needs ${acc.email}.`, 'WRONG_ACCOUNT', 'reconnect-gmail');
+        Object.assign(acc, t); saveGmail();
+      }
+      let r;
+      try { r = await fetch(MT().SEND_URL, { method: 'POST', headers: { Authorization: 'Bearer ' + acc.token, 'Content-Type': 'application/json; charset=UTF-8' }, body: JSON.stringify({ raw }) }); }
+      catch (e) { throw AppError('Internet connection problem. Check your connection and try again.', 'NETWORK', 'retry'); }
+      if (r.status === 401 && attempt === 0) { acc.expiresAt = 0; continue; }
+      let data = null; try { data = await r.json(); } catch (_) {}
+      if (!r.ok) { const f = MT().gmailError(r.status, data); throw AppError(f.message, f.code, f.action); }
+      const res = { id: data && data.id, threadId: data && data.threadId, at: nowIso(), from, to: to.join(', '), subject: String(o.subject).trim() };
+      if (Array.isArray(o.keys) && o.keys.length) { crStore.logEmail(o.keys, res); emit('copyright:update', crStore.view()); }
+      return res;
+    }
+    throw AppError('Gmail login has expired. Click ↻ next to the email account.', 'AUTH', 'reconnect-gmail');
+  }
+
   // ---------- IPC table ----------
   const H = {
     'app:info': () => ({ version: VERSION, platform: 'web', userData: 'This browser (local storage on this device)', encryption: false }),
@@ -913,6 +1011,16 @@
     'live:list': () => [], 'live:create': () => { throw DESKTOP_ONLY('Live'); }, 'live:stop': () => null, 'live:remove': () => null,
     ...CRH,
     'remote:state': () => null,
+    'banner:apply': (o) => applyBanner(o || {}),
+    'gmail:list': () => gmailList(),
+    'gmail:connect': () => gmailConnect(),
+    'gmail:disconnect': (email) => {
+      const a = gmail.accounts.find((x) => x.email === email);
+      if (a && a.token && window.google && google.accounts && google.accounts.oauth2) { try { google.accounts.oauth2.revoke(a.token, () => {}); } catch (_) {} }
+      gmail.accounts = gmail.accounts.filter((x) => x.email !== email); if (gmail.from === email) gmail.from = ''; saveGmail(); return gmailList();
+    },
+    'gmail:setFrom': (email) => { if (!gmail.accounts.some((a) => a.email === email)) throw AppError('This email account is not connected.', 'NOT_CONNECTED'); gmail.from = email; saveGmail(); return gmailList(); },
+    'gmail:send': (o) => gmailSend(o || {}),
     'shell:open': (url) => { if (!/^https:\/\//.test(url)) throw AppError('Invalid link'); window.open(url, '_blank', 'noopener'); return true; },
     'shell:showFile': () => null,
     'clipboard:write': async (text) => {
@@ -922,13 +1030,14 @@
   };
   const ready = loadImages().catch(() => {});
 
+  const RAW_ARGS = new Set(['banner:apply']); // binary image bytes: never JSON-clone
   window.dp = {
     web: true,
     call: async (channel, ...args) => {
       await ready;
       let fn = H[channel];
       if (!fn) throw AppError('Not available in the web test version: ' + channel, 'UNSUPPORTED');
-      try { return clone(await fn(...clone(args))); }
+      try { return clone(await fn(...(RAW_ARGS.has(channel) ? args : clone(args)))); }
       catch (e) { const err = e instanceof Error ? e : new Error(String(e)); if (!err.code) err.code = 'ERROR'; throw err; }
     },
     on: (event, cb) => { (listeners[event] = listeners[event] || []).push(cb); return () => { listeners[event] = (listeners[event] || []).filter((x) => x !== cb); }; },

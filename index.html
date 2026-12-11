@@ -2,7 +2,7 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com https://apis.google.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; img-src 'self' data: blob: https://i.ytimg.com https://yt3.ggpht.com https://*.googleusercontent.com https://*.ggpht.com; connect-src 'self' https://accounts.google.com https://apis.google.com https://www.googleapis.com https://youtube.googleapis.com https://oauth2.googleapis.com https://api.openai.com https://openrouter.ai https://api.groq.com https://generativelanguage.googleapis.com https://api.deepseek.com https://api.together.xyz https://api.mistral.ai; frame-src https://accounts.google.com; media-src 'self' blob:; worker-src 'self' blob:" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com https://apis.google.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; img-src 'self' data: blob: https://i.ytimg.com https://yt3.ggpht.com https://*.googleusercontent.com https://*.ggpht.com; connect-src 'self' https://accounts.google.com https://apis.google.com https://www.googleapis.com https://youtube.googleapis.com https://oauth2.googleapis.com https://gmail.googleapis.com https://api.openai.com https://openrouter.ai https://api.groq.com https://generativelanguage.googleapis.com https://api.deepseek.com https://api.together.xyz https://api.mistral.ai; frame-src https://accounts.google.com; media-src 'self' blob:; worker-src 'self' blob:" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <title>DualPost Studio Web (Test)</title>
@@ -29,6 +29,7 @@
         <button type="button" data-screen="bulk"><span class="x-ico">⇶</span> <span data-i18n="nav.bulk">Bulk Upload</span></button>
         <button type="button" data-screen="live"><span class="x-ico" style="color:#ff4d4f">●</span> <span>Live</span><span class="x-badge-n" id="live-count" hidden>0</span></button>
         <button type="button" data-screen="copyright"><span class="x-ico">©</span> <span>Copyright</span><span class="x-badge-n" id="cr-count" hidden>0</span></button>
+        <button type="button" data-screen="channelart"><span class="x-ico">▭</span> <span data-i18n="nav.channelart">Channel Art</span></button>
         <button type="button" data-screen="queue"><span class="x-ico">▤</span> <span data-i18n="nav.queue">Queue &amp; Schedule</span><span class="x-badge-n" id="queue-count" hidden>0</span></button>
         <button type="button" data-screen="accounts"><span class="x-ico">◉</span> <span data-i18n="nav.accounts">Accounts</span></button>
         <button type="button" data-screen="templates"><span class="x-ico">◫</span> <span data-i18n="nav.templates">Templates</span></button>
@@ -269,6 +270,7 @@
           <button class="x-btn x-btn--sm" type="button" id="cr-login" title="One-time: install the DualPost Helper extension in Chrome">⚙ Chrome extension setup</button>
           <span class="x-tiny">Claims are read from YouTube Studio in your normal Chrome (via the DualPost Helper extension). No separate login needed.</span>
         </div>
+        <div class="x-card x-cr-mailacct" id="cr-mailacct"></div>
         <div class="x-card x-cr-prog" id="cr-prog" hidden><span class="x-spin"></span><span id="cr-prog-text">Starting…</span></div>
         <p class="x-err" id="cr-errors" hidden></p>
         <div class="x-grid4" id="cr-stats" style="margin-top:14px"></div>
@@ -278,8 +280,38 @@
             <div class="x-head" style="margin-bottom:10px"><div><h2 style="font:var(--type-body-strong)" id="cr-title">All companies</h2><p class="x-tiny" id="cr-sub"></p></div>
               <div class="x-right x-cr-right"><button class="x-btn" type="button" id="cr-copyall">⧉ Copy all links</button><button class="x-btn x-btn--grad" type="button" id="cr-email">✉ Send email</button><button class="x-btn" type="button" id="cr-delrel" hidden>🗑 Delete all released</button></div></div>
             <div class="x-cr-tabs" id="cr-tabs"></div>
-            <div class="x-scroll"><table class="x-table"><thead><tr><th>Video</th><th>Channel</th><th>Song / claim</th><th>Status</th><th>Link</th><th></th></tr></thead><tbody id="cr-body"></tbody></table></div>
+            <div id="cr-st" hidden></div>
+            <div class="x-scroll" id="cr-tablewrap"><table class="x-table"><thead><tr><th class="x-cr-selh"><input type="checkbox" id="cr-selall" title="Select all shown" aria-label="Select all shown"/></th><th>Video</th><th>Channel</th><th>Song / claim</th><th>Status</th><th>Link</th><th></th></tr></thead><tbody id="cr-body"></tbody></table></div>
             <p class="x-tiny" id="cr-foot" style="margin-top:10px"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- CHANNEL ART (v1.6.4) -->
+      <section class="x-screen" id="s-channelart">
+        <div class="x-head"><div><h2 data-i18n="nav.channelart">Channel Art</h2><p>Set one banner image on many YouTube channels at once.</p></div></div>
+        <div class="x-ca-grid">
+          <div class="x-card">
+            <div class="x-ca-pick">
+              <div style="min-width:0;flex:1"><p style="font:var(--type-body-strong)" id="ca-name">No image selected</p><p class="x-tiny" id="ca-meta">JPG / PNG · 16:9 · at least 2048x1152 (best 2560x1440) · max 6 MB</p></div>
+              <button class="x-btn" type="button" id="ca-pick">Choose image</button>
+              <input type="file" id="ca-file" accept="image/jpeg,image/png,.jpg,.jpeg,.png" hidden/>
+            </div>
+            <div class="x-ca-checks" id="ca-checks"></div>
+            <div class="x-ca-fit" id="ca-fitbox" hidden><button class="x-btn x-btn--grad" type="button" id="ca-fit">⤢ Fit to 2560x1440</button><span class="x-tiny">Center crop / resize to 2560x1440 and save as JPEG under 6 MB. Center se crop karke sahi size bana dega.</span></div>
+            <div class="x-ca-prev" id="ca-prev"><div class="x-empty">Choose an image to see the preview with YouTube safe areas.</div></div>
+            <div class="x-ca-legend"><span><i class="x-ca-l x-ca-l--tv"></i>TV: full image 2560x1440</span><span><i class="x-ca-l x-ca-l--desk"></i>Desktop: 2560x423</span><span><i class="x-ca-l x-ca-l--safe"></i>Safe area (all devices / mobile): 1546x423</span></div>
+            <p class="x-tiny" style="margin-top:6px">Keep text and logos inside the safe area: it shows on every device. Text aur logo safe area ke andar rakhein.</p>
+          </div>
+          <div class="x-card">
+            <div class="x-field"><label>YouTube channels</label><div class="x-bk-chans" id="ca-chans"></div></div>
+            <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:8px">
+              <button class="x-btn x-btn--grad x-btn--big" type="button" id="ca-apply" style="max-width:320px">Apply banner</button>
+              <p class="x-err" id="ca-error" hidden></p>
+            </div>
+            <div class="x-list" id="ca-results" style="margin-top:12px"></div>
+            <p class="x-note" style="margin-top:12px">ℹ Profile photo (channel picture) YouTube API se change nahi hoti; YouTube Studio > Customization > Branding me badlein. · The profile picture cannot be changed through the YouTube API; change it in YouTube Studio > Customization > Branding.</p>
+            <p class="x-tiny" style="margin-top:6px">Each channel uses its own login (Accounts). A banner change can take a few minutes to show on YouTube.</p>
           </div>
         </div>
       </section>
@@ -345,9 +377,11 @@
   <div class="x-foot"><span id="foot-left">Ready</span><span id="foot-right"></span></div>
 </div>
 <div class="x-toasts" id="toasts"></div>
+<script src="sttext.js"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <script src="config.js"></script>
 <script src="copyright-web.js"></script>
+<script src="mailtext.js"></script>
 <script src="dp-web.js"></script>
 <script src="crtext.js"></script>
 <script src="app.js"></script>

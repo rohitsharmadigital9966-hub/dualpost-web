@@ -18,7 +18,7 @@
   // ---------- i18n (labels only) ----------
   const HI = {
     studio: 'स्टूडियो', 'nav.dashboard': 'डैशबोर्ड', 'nav.upload': 'नया अपलोड', 'nav.queue': 'कतार और शेड्यूल', 'nav.accounts': 'अकाउंट्स',
-    'nav.templates': 'टेम्पलेट्स', 'nav.bulk': 'बल्क अपलोड', 'nav.history': 'हिस्ट्री', 'nav.settings': 'सेटिंग्स', recent: 'हाल के अपलोड', platforms: 'प्लेटफ़ॉर्म',
+    'nav.templates': 'टेम्पलेट्स', 'nav.bulk': 'बल्क अपलोड', 'nav.history': 'हिस्ट्री', 'nav.channelart': 'चैनल आर्ट', 'nav.settings': 'सेटिंग्स', recent: 'हाल के अपलोड', platforms: 'प्लेटफ़ॉर्म',
   };
   const EN = {};
   function applyLang() {
@@ -75,6 +75,8 @@
     if (screen === 'live') renderLive();
     if (screen === 'copyright') renderCopyright();
     if (screen === 'drafts') renderDrafts();
+    if (screen === 'channelart') renderChannelArt();
+    if (screen === 'copyright') renderMailAcct();
   }
   $('x-nav').addEventListener('click', (e) => { const b = e.target.closest('button[data-screen]'); if (b) go(b.dataset.screen); });
   document.addEventListener('click', (e) => { const g = e.target.closest('[data-go]'); if (g) go(g.dataset.go); });
@@ -1646,8 +1648,124 @@
   dp.on('live:progress', (p) => { S.lv.prog[p.id] = p.seconds; renderLive(); });
 
 
+  // ---------- CHANNEL ART (v1.6.4) ----------
+  // YouTube banner: 16:9, at least 2048x1152 (recommended 2560x1440), max 6 MiB, JPG/PNG.
+  // Safe areas on a 2560x1440 image: TV = whole image, desktop = 2560x423 band, all devices / mobile = 1546x423 centered.
+  const CA = { W: 2560, H: 1440, MIN_W: 2048, MIN_H: 1152, MAX: 6 * 1024 * 1024 };
+  S.ca = { img: null, yt: new Set(), results: {}, running: false };
+  function caIssues(i) {
+    const out = [];
+    if (!/^image\/(jpeg|png)$/.test(i.mime)) out.push({ bad: true, t: 'Only JPG or PNG images are accepted.' });
+    const r = i.w / i.h; const ratioOk = Math.abs(r - 16 / 9) <= 0.01 * (16 / 9);
+    out.push({ bad: !ratioOk, t: ratioOk ? 'Aspect ratio 16:9 ✓' : `Aspect ratio ${r.toFixed(3)}:1 — YouTube needs 16:9 (1.778:1).` });
+    const sizeOk = i.w >= CA.MIN_W && i.h >= CA.MIN_H;
+    out.push({ bad: !sizeOk, t: sizeOk ? `Size ${i.w}x${i.h} ✓${i.w === CA.W && i.h === CA.H ? ' (recommended size)' : ' (2560x1440 is recommended)'}` : `Size ${i.w}x${i.h} is too small — needs at least 2048x1152.` });
+    const fileOk = i.size <= CA.MAX;
+    out.push({ bad: !fileOk, t: fileOk ? `File ${fmtSize(i.size)} ✓ (max 6 MB)` : `File ${fmtSize(i.size)} is larger than 6 MB.` });
+    return out;
+  }
+  const caValid = (i) => !!i && !caIssues(i).some((x) => x.bad);
+  const readAs = (blob, how) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('Could not read the image file.')); r[how](blob); });
+  const loadImg = (src) => new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error('This image could not be opened (use a JPG or PNG).')); im.src = src; });
+  async function caLoad(file, fitted) {
+    const mime = file.type === 'image/png' ? 'image/png' : file.type === 'image/jpeg' ? 'image/jpeg' : (/\.png$/i.test(file.name || '') ? 'image/png' : /\.jpe?g$/i.test(file.name || '') ? 'image/jpeg' : file.type || '');
+    const [buf, dataUrl] = await Promise.all([readAs(file, 'readAsArrayBuffer'), readAs(file, 'readAsDataURL')]);
+    const im = await loadImg(dataUrl);
+    S.ca.img = { name: file.name || 'banner.jpg', mime, size: buf.byteLength, w: im.naturalWidth, h: im.naturalHeight, bytes: new Uint8Array(buf), dataUrl, fitted: !!fitted };
+    S.ca.results = {};
+    renderChannelArt();
+  }
+  // Center-crop (cover) + resize to 2560x1440, JPEG, lowering the quality until it is under 6 MiB.
+  async function caFit() {
+    const i = S.ca.img; if (!i) return;
+    const im = await loadImg(i.dataUrl);
+    const c = document.createElement('canvas'); c.width = CA.W; c.height = CA.H;
+    const g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, CA.W, CA.H);
+    const sc = Math.max(CA.W / im.naturalWidth, CA.H / im.naturalHeight);
+    const dw = im.naturalWidth * sc, dh = im.naturalHeight * sc;
+    g.imageSmoothingQuality = 'high'; g.drawImage(im, (CA.W - dw) / 2, (CA.H - dh) / 2, dw, dh);
+    let blob = null;
+    for (const q of [0.92, 0.88, 0.82, 0.75, 0.66, 0.55, 0.45]) { blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', q)); if (blob && blob.size <= CA.MAX) break; }
+    if (!blob) throw new Error('Could not resize the image.');
+    const f = new File([blob], i.name.replace(/\.[^.]+$/, '') + '-2560x1440.jpg', { type: 'image/jpeg' });
+    await caLoad(f, true);
+    toast(`Fitted to 2560x1440 (${fmtSize(blob.size)}) ✓${sc > 1.001 ? ' — the image was enlarged, check that it still looks sharp.' : ''}`, 'ok');
+  }
+  function caChans() {
+    const ids = new Set(S.accounts.youtube.map((c) => c.id));
+    for (const id of [...S.ca.yt]) if (!ids.has(id)) S.ca.yt.delete(id);
+    $('ca-chans').innerHTML = pickerBtn(S.ca.yt, new Set(), 'data-capick="1"', { kinds: ['yt'] });
+  }
+  const CA_SAFE = { top: ((CA.H - 423) / 2 / CA.H) * 100, h: (423 / CA.H) * 100, left: ((CA.W - 1546) / 2 / CA.W) * 100, w: (1546 / CA.W) * 100 };
+  function renderChannelArt() {
+    if (!$('ca-prev')) return;
+    caChans();
+    const i = S.ca.img;
+    $('ca-name').textContent = i ? i.name + (i.fitted ? ' (fitted)' : '') : 'No image selected';
+    $('ca-meta').textContent = i ? `${i.w}x${i.h} · ${fmtSize(i.size)} · ${i.mime === 'image/png' ? 'PNG' : i.mime === 'image/jpeg' ? 'JPG' : i.mime || 'unknown type'}` : 'JPG / PNG · 16:9 · at least 2048x1152 (best 2560x1440) · max 6 MB';
+    $('ca-checks').innerHTML = i ? caIssues(i).map((x) => `<span class="x-chip ${x.bad ? 'x-chip--bad' : 'x-chip--ok'}">${esc(x.t)}</span>`).join('') : '';
+    $('ca-fitbox').hidden = !i || (i.w === CA.W && i.h === CA.H && caValid(i));
+    $('ca-prev').innerHTML = i ? `<div class="x-ca-frame"><img src="${esc(i.dataUrl)}" alt="Banner preview"/>
+      <div class="x-ca-desk" style="top:${CA_SAFE.top}%;height:${CA_SAFE.h}%"><span>Desktop 2560x423</span></div>
+      <div class="x-ca-safe" style="top:${CA_SAFE.top}%;height:${CA_SAFE.h}%;left:${CA_SAFE.left}%;width:${CA_SAFE.w}%"><span>Safe area 1546x423 (all devices)</span></div>
+      <span class="x-ca-tv">TV 2560x1440</span></div>` : '<div class="x-empty">Choose an image to see the preview with YouTube safe areas.</div>';
+    const b = $('ca-apply'); b.disabled = S.ca.running;
+    b.innerHTML = S.ca.running ? '<span class="x-spin"></span> Applying…' : `Apply banner${S.ca.yt.size ? ` to ${plural(S.ca.yt.size, 'channel', 'channels')}` : ''}`;
+    const res = Object.entries(S.ca.results);
+    const nameOf = (id) => (S.accounts.youtube.find((c) => c.id === id) || {}).title || id;
+    $('ca-results').innerHTML = res.map(([id, r]) => {
+      const chip = r.st === 'ok' ? '<span class="x-chip x-chip--ok">Banner set ✓</span>' : r.st === 'err' ? '<span class="x-chip x-chip--bad">Failed</span>' : r.st === 'run' ? `<span class="x-chip x-chip--warn"><span class="x-spin"></span> ${esc(r.text || 'Uploading…')}</span>` : r.st === 'skip' ? '<span class="x-chip">Skipped</span>' : '<span class="x-chip">Waiting</span>';
+      const info = r.st === 'ok' ? `<p class="x-tiny">${r.r && r.r.set === 'update' ? 'Uploaded and set (verified).' : r.r && r.r.verified ? 'Uploaded and set by YouTube (verified).' : 'Uploaded; YouTube sets it automatically.'}${r.r && r.r.notes && r.r.notes.length ? ' · ' + esc(r.r.notes.join('; ')) : ''}</p>` : r.msg ? `<p class="x-err">${esc(r.msg)}</p>` : '';
+      const btns = (r.st === 'ok' ? `<button class="x-btn x-btn--sm" data-castudio="${esc(id)}">Open in Studio</button>` : '') + (r.st === 'err' && r.action === 'reconnect' ? '<button class="x-btn x-btn--sm x-btn--grad" data-careconnect="1">Reconnect</button>' : '') + ((r.st === 'err' || r.st === 'skip') && !S.ca.running ? `<button class="x-btn x-btn--sm" data-caretry="${esc(id)}">Retry</button>` : '');
+      return `<div class="x-lv-row" data-cares="${esc(id)}"><div class="x-lv-main"><p style="font:var(--type-body-strong)">${esc(nameOf(id))}</p>${chip}${info}</div>${btns}</div>`;
+    }).join('');
+  }
+  async function caRunOne(id) {
+    S.ca.results[id] = { st: 'run', text: 'Uploading…' }; renderChannelArt();
+    try { const r = await dp.call('banner:apply', { channelId: id, bytes: S.ca.img.bytes, mime: S.ca.img.mime }); S.ca.results[id] = { st: 'ok', r }; }
+    catch (e) { S.ca.results[id] = { st: 'err', msg: e.message, action: e.action, code: e.code }; }
+    renderChannelArt();
+    return S.ca.results[id];
+  }
+  async function caApply(onlyIds) {
+    const err = $('ca-error'); err.hidden = true; const fail = (m) => { err.textContent = m; err.hidden = false; };
+    if (S.ca.running) return;
+    if (!S.ca.img) return fail('Choose an image first.');
+    if (!caValid(S.ca.img)) return fail('This image does not meet YouTube\'s banner rules. Click "Fit to 2560x1440" first.');
+    const ids = onlyIds || [...S.ca.yt];
+    if (!ids.length) return fail('Select at least one YouTube channel.');
+    S.ca.running = true;
+    if (!onlyIds) S.ca.results = {};
+    for (const id of ids) S.ca.results[id] = { st: 'wait' };
+    renderChannelArt();
+    let ok = 0, bad = 0;
+    try {
+      for (let k = 0; k < ids.length; k++) {
+        const r = await caRunOne(ids[k]);
+        if (r.st === 'ok') ok++; else bad++;
+        if (r.code === 'QUOTA') { for (const id of ids.slice(k + 1)) { S.ca.results[id] = { st: 'skip', msg: 'Skipped: YouTube API quota reached.' }; bad++; } break; }
+      }
+    } finally { S.ca.running = false; renderChannelArt(); }
+    toast(bad ? `Banner: ${ok} done, ${bad} failed. See the list.` : `Banner set on ${plural(ok, 'channel', 'channels')} ✓`, bad ? 'error' : 'ok');
+  }
+  $('ca-pick').addEventListener('click', () => { $('ca-file').value = ''; $('ca-file').click(); });
+  $('ca-file').addEventListener('change', async () => { const f = $('ca-file').files && $('ca-file').files[0]; if (!f) return; try { await caLoad(f, false); } catch (e) { showError(e); } });
+  $('ca-fit').addEventListener('click', async () => { const b = $('ca-fit'); b.disabled = true; try { await caFit(); } catch (e) { showError(e); } finally { b.disabled = false; } });
+  $('ca-apply').addEventListener('click', () => caApply());
+  $('ca-chans').addEventListener('click', (e) => {
+    if (!e.target.closest('[data-capick]')) return;
+    openPicker({ title: 'Set banner on', kinds: ['yt'], yt: S.ca.yt, fb: new Set(), note: 'YouTube channels only. Groups and ★ favourites work here too.', onDone: (yt) => { S.ca.yt.clear(); yt.forEach((id) => S.ca.yt.add(id)); renderChannelArt(); } });
+  });
+  $('ca-results').addEventListener('click', async (e) => {
+    const st = e.target.closest('[data-castudio]'); if (st) { dp.call('shell:open', `https://studio.youtube.com/channel/${st.dataset.castudio}/editing/images`).catch(showError); return; }
+    if (e.target.closest('[data-careconnect]')) { await connectYouTube(); return; }
+    const rt = e.target.closest('[data-caretry]'); if (rt) caApply([rt.dataset.caretry]);
+  });
+
   // ---------- COPYRIGHT ----------
   const CR = window.CRText;
+  const STX = window.STText;
+  S.st = { running: false, prog: '', login: false, sel: new Set() };
   S.cr = { claims: [], channels: {}, chan: '', company: '__all', running: false, prog: '' };
   function crChannelList() {
     const out = []; const seen = new Set();
@@ -1662,7 +1780,7 @@
     return 'Updated ' + (today ? 'today ' + d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }).toUpperCase() : fmtDate(d.toISOString()));
   }
   function crRows() {
-    const inChan = CR.byChannel(S.cr.claims, S.cr.chan);
+    const inChan = CR.byChannel(S.cr.claims, S.cr.chan).filter((c) => !STX.isST(c)); // ST Digital claims live in their own tab
     return { inChan, rows: CR.rowsFor(inChan, S.cr.company) };
   }
   function renderCopyright() {
@@ -1693,21 +1811,29 @@
     const all = crRows().rows; const act = all.filter(CR.isActive); const rel = all.filter((c) => !CR.isActive(c));
     if (!S.cr.view) S.cr.view = 'active';
     const cur = S.cr.view === 'released' ? rel : S.cr.view === 'all' ? all : act;
-    $('cr-tabs').innerHTML = [['active', `Claim (${act.length})`], ['released', `Released (${rel.length})`], ['all', `All (${all.length})`]]
+    const stN = CR.byChannel(S.cr.claims, S.cr.chan).filter((c) => STX.isST(c) && CR.isActive(c)).length;
+    $('cr-tabs').innerHTML = [['active', `Claim (${act.length})`], ['released', `Released (${rel.length})`], ['all', `All (${all.length})`], ['st', `ST Digital (${stN})`]]
       .map(([k, l]) => `<button type="button" class="x-cr-tab${S.cr.view === k ? ' on' : ''}" data-crview="${k}">${l}</button>`).join('');
     $('cr-delrel').hidden = S.cr.view !== 'released' || !rel.length; $('cr-delrel').textContent = `🗑 Delete all ${rel.length} released`;
-    $('cr-copyall').hidden = S.cr.view === 'released'; $('cr-email').hidden = S.cr.view === 'released';
+    $('cr-copyall').hidden = S.cr.view === 'released' || S.cr.view === 'st'; $('cr-email').hidden = S.cr.view === 'released' || S.cr.view === 'st';
+    $('cr-st').hidden = S.cr.view !== 'st'; $('cr-tablewrap').hidden = S.cr.view === 'st';
     const name = S.cr.company === '__all' ? 'All companies' : S.cr.company;
     $('cr-title').textContent = `${name} · ${act.length} claim${act.length === 1 ? '' : 's'}`;
     $('cr-sub').textContent = S.cr.company === '__all' ? 'Claims from all companies. Choose a company on the left to see only its claims.' : `Showing claims from ${name} only`;
     $('cr-copyall').textContent = `⧉ Copy all ${act.length} links`; $('cr-copyall').disabled = !act.length; $('cr-email').disabled = !act.length;
     $('cr-body').innerHTML = cur.map((c) => {
       const st = CR.statusInfo(c); const link = c.videoId ? CR.linkFor(c.videoId) : (c.link || '');
-      return `<tr class="${c.released ? 'x-cr-rel' : ''}"><td>${esc(c.videoTitle || '')}${c.source === 'manual' ? ' <span class="x-chip">Manual</span>' : ''}</td><td>${esc(c.channelName || '')}</td><td>${esc(c.song || '–')}${c.artists ? `<br><span class="x-tiny">${esc(c.artists)}</span>` : ''}</td>
-        <td><span class="x-chip${st.cls ? ' x-chip--' + st.cls : ''}" title="${esc(c.statusText || '')}">${esc(st.label)}</span></td>
+      return `<tr class="${c.released ? 'x-cr-rel' : ''}${S.cr.sel.has(c.key) ? ' is-sel' : ''}"><td class="x-cr-selc"><input type="checkbox" data-crsel="${esc(c.key)}" ${S.cr.sel.has(c.key) ? 'checked' : ''} aria-label="Select"/></td><td>${esc(c.videoTitle || '')}${c.source === 'manual' ? ' <span class="x-chip">Manual</span>' : ''}</td><td>${esc(c.channelName || '')}</td><td>${esc(c.song || '–')}${c.artists ? `<br><span class="x-tiny">${esc(c.artists)}</span>` : ''}</td>
+        <td><span class="x-chip${st.cls ? ' x-chip--' + st.cls : ''}" title="${esc(c.statusText || '')}">${esc(st.label)}</span>${c.emailSentAt ? `<br><button type="button" class="x-chip x-chip--ok x-cr-sent" data-crhist="${esc(c.key)}" title="Email history (${(c.emails || []).length})">✉ Email sent · ${esc(fmtDay(c.emailSentAt))}</button>` : ''}</td>
         <td>${link ? `<span class="x-cr-lnk" data-cropen="${esc(link)}">${esc(c.videoId ? CR.shortLink(c.videoId) : link)}</span>` : '–'}</td>
-        <td><div class="x-cr-act">${link ? `<button class="x-btn x-btn--sm" data-crcopy="${esc(link)}">⧉ Copy</button>` : ''}<button class="x-btn x-btn--sm" data-crrel="${esc(c.key)}" title="${c.released ? 'Mark as active again' : 'Mark claim as released'}">${c.released ? '↺' : '✓ Released'}</button>${c.released ? `<button class="x-btn x-btn--sm" data-crdelrel="${esc(c.key)}" title="Delete">🗑</button>` : c.source === 'manual' ? `<button class="x-btn x-btn--sm" data-crdel="${esc(c.key)}" title="Remove">✕</button>` : ''}</div></td></tr>`;
-    }).join('') || '<tr><td colspan="6"><div class="x-empty">No claims match this filter.</div></td></tr>';
+        <td><div class="x-cr-act">${!c.released ? `<button class="x-btn x-btn--sm" data-crmail="${esc(c.key)}" title="Send claim-removal email">✉ Email</button>` : ''}${link ? `<button class="x-btn x-btn--sm" data-crcopy="${esc(link)}">⧉ Copy</button>` : ''}<button class="x-btn x-btn--sm" data-crrel="${esc(c.key)}" title="${c.released ? 'Mark as active again' : 'Mark claim as released'}">${c.released ? '↺' : '✓ Released'}</button>${!c.released ? `<button class="x-btn x-btn--sm" data-crstmark="${esc(c.key)}" title="This is an ST Digital claim: move it to the ST Digital tab">ST</button>` : ''}${c.released ? `<button class="x-btn x-btn--sm" data-crdelrel="${esc(c.key)}" title="Delete">🗑</button>` : c.source === 'manual' ? `<button class="x-btn x-btn--sm" data-crdel="${esc(c.key)}" title="Remove">✕</button>` : ''}</div></td></tr>`;
+    }).join('') || '<tr><td colspan="7"><div class="x-empty">No claims match this filter.</div></td></tr>';
+    { const keys = new Set(S.cr.claims.map((x) => x.key)); for (const k of [...S.cr.sel]) if (!keys.has(k)) S.cr.sel.delete(k); }
+    const shownKeys = cur.map((x) => x.key); const nSel = [...S.cr.sel].filter((k) => { const x = S.cr.claims.find((y) => y.key === k); return x && CR.isActive(x); }).length;
+    $('cr-selall').checked = !!shownKeys.length && shownKeys.every((k) => S.cr.sel.has(k)); $('cr-selall').indeterminate = !$('cr-selall').checked && shownKeys.some((k) => S.cr.sel.has(k));
+    $('cr-email').textContent = nSel ? `✉ Send email (${nSel} selected)` : '✉ Send email'; if (nSel) $('cr-email').disabled = false;
+    renderMailAcct();
+    if (S.cr.view === 'st') renderST();
     const errs = Object.entries(S.cr.channels).filter(([k, v]) => v.error && (!S.cr.chan || k === S.cr.chan)).map(([, v]) => `${v.name}: ${v.error}`);
     $('cr-errors').hidden = !errs.length || S.cr.running; $('cr-errors').innerHTML = errs.map(esc).join('<br>');
     $('cr-foot').textContent = S.cr.view === 'active' && rel.length ? `${rel.length} released claim${rel.length === 1 ? ' is' : 's are'} in the "Released" tab.` : '';
@@ -1726,32 +1852,180 @@
     if (!confirm(`Delete ${keys.length} released claim${keys.length === 1 ? '' : 's'}? (They will be removed from the list.)`)) return;
     try { const n = await dp.call('copyright:removeReleased', keys); crSet(await dp.call('copyright:get')); toast(`${n} released claim${n === 1 ? '' : 's'} deleted ✓`, 'ok'); } catch (er) { showError(er); }
   });
-  $('cr-email').addEventListener('click', () => {
-    const rows = crRows().rows.filter(CR.isActive); if (!rows.length) return;
-    const co = S.cr.company; const full = CR.emailText(co, rows);
+  // ---------- COPYRIGHT: ST Digital tab (v1.6.4) ----------
+  // Claims by "RDC Media Private Limited" / "Digital Media Marketing" (or marked ST by hand). "Send to ST" creates a
+  // claim-release request on cms.stdigital.in through the Helper extension, with the user's own Chrome login.
+  function stRows() { return CR.byChannel(S.cr.claims, S.cr.chan).filter(STX.isST).sort((a, b) => (a.released - b.released) || String(b.lastSeen || '').localeCompare(String(a.lastSeen || ''))); }
+  const stCanSend = (c) => !c.released && !(c.st && c.st.requested) && !!STX.videoIdOf(STX.urlFor(c));
+  function renderST() {
+    const el = $('cr-st'); if (!el) return;
+    const rows = stRows();
+    for (const k of [...S.st.sel]) { const c = rows.find((x) => x.key === k); if (!c || !stCanSend(c)) S.st.sel.delete(k); }
+    const sendable = rows.filter(stCanSend);
+    $('cr-title').textContent = `ST Digital · ${rows.filter(CR.isActive).length} claim${rows.filter(CR.isActive).length === 1 ? '' : 's'}`;
+    $('cr-sub').textContent = 'RDC Media Private Limited / Digital Media Marketing claims. Requests go to cms.stdigital.in with your own Chrome login (DualPost Helper extension); no password is stored.';
+    const stat = (c) => {
+      const s = c.st || {};
+      if (s.requested) return `<span class="x-chip x-chip--ok">${s.already ? 'Already requested' : 'Requested ✓'}</span><br><span class="x-tiny">ST status: ${esc(STX.statusLabel(s.status))}${s.requestedAt ? ' · ' + esc(fmtDay(s.requestedAt)) : ''}</span>`;
+      if (s.error) return `<span class="x-chip x-chip--bad">Not sent</span><br><span class="x-err">${esc(s.error)}</span>`;
+      return `<span class="x-chip">Not sent yet</span>${s.checkedAt ? `<br><span class="x-tiny">Checked ${esc(fmtDay(s.checkedAt))}</span>` : ''}`;
+    };
+    el.innerHTML = `<div class="x-st-bar">
+        <button type="button" class="x-btn x-btn--sm" data-stcheck ${S.st.running ? 'disabled' : ''}>↻ Check ST status</button>
+        <button type="button" class="x-btn x-btn--sm x-btn--grad" data-stsendsel ${S.st.running || !S.st.sel.size ? 'disabled' : ''}>➤ Send all selected (${S.st.sel.size})</button>
+        <button type="button" class="x-btn x-btn--sm" data-stopen>Open cms.stdigital.in</button></div>
+      ${S.st.login ? `<div class="x-st-login"><b>Chrome me cms.stdigital.in pe login karo.</b> <span>Log in to cms.stdigital.in in Chrome, then try again.</span> <button type="button" class="x-btn x-btn--sm x-btn--grad" data-stopen>Open</button></div>` : ''}
+      ${S.st.running ? `<div class="x-cr-prog"><span class="x-spin"></span><span>${esc(S.st.prog || 'Working…')}</span></div>` : ''}
+      <div class="x-scroll"><table class="x-table"><thead><tr><th class="x-cr-selh"><input type="checkbox" id="st-selall" aria-label="Select all" ${sendable.length && sendable.every((c) => S.st.sel.has(c.key)) ? 'checked' : ''}/></th><th>Video</th><th>Channel</th><th>Claimant</th><th>CMS</th><th>ST status</th><th></th></tr></thead><tbody>
+      ${rows.map((c) => { const link = STX.urlFor(c); const can = stCanSend(c); const req = c.st && c.st.requested; const cms = STX.cmsFor(c);
+        return `<tr class="${c.released ? 'x-cr-rel' : ''}${S.st.sel.has(c.key) ? ' is-sel' : ''}" data-strow="${esc(c.key)}"><td class="x-cr-selc">${can ? `<input type="checkbox" data-stsel="${esc(c.key)}" ${S.st.sel.has(c.key) ? 'checked' : ''} aria-label="Select"/>` : ''}</td>
+          <td>${esc(c.videoTitle || '')}${link ? `<br><span class="x-cr-lnk" data-cropen="${esc(link)}">${esc(c.videoId ? CR.shortLink(c.videoId) : link)}</span>` : ''}</td><td>${esc(c.channelName || '')}</td><td>${esc(c.company || '')}${c.st && c.st.marked === true ? ' <span class="x-chip">Marked ST</span>' : ''}</td>
+          <td><select data-stcms="${esc(c.key)}" ${req ? 'disabled' : ''} aria-label="CMS">${STX.CMS.map((x) => `<option ${x === cms ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></td>
+          <td>${c.released ? '<span class="x-chip x-chip--ok">Released</span><br>' : ''}${stat(c)}</td>
+          <td><div class="x-cr-act">${req ? '<button type="button" class="x-btn x-btn--sm" disabled>Already requested</button>' : can ? `<button type="button" class="x-btn x-btn--sm x-btn--grad" data-stsend="${esc(c.key)}" ${S.st.running ? 'disabled' : ''}>➤ Send to ST</button>` : ''}<button type="button" class="x-btn x-btn--sm" data-stunmark="${esc(c.key)}" title="Not an ST claim: move back to the normal list">Not ST</button></div></td></tr>`; }).join('') || '<tr><td colspan="7"><div class="x-empty">No ST Digital claims (RDC Media Private Limited / Digital Media Marketing). Use the "ST" button on a claim to move it here.</div></td></tr>'}
+      </tbody></table></div>`;
+  }
+  async function stDo(fn) {
+    if (S.st.running) return;
+    S.st.running = true; S.st.prog = 'Connecting to your Chrome…'; renderCopyright();
+    try { const r = await fn(); S.st.login = false; return r; }
+    catch (e) { if (e.code === 'ST_LOGIN') { S.st.login = true; toast(STX.LOGIN_MSG, 'error'); } else showError(e); return null; }
+    finally { S.st.running = false; try { crSet(await dp.call('copyright:get')); } catch (_) { renderCopyright(); } }
+  }
+  async function stSend(keys) {
+    const items = keys.map((k) => S.cr.claims.find((c) => c.key === k)).filter((c) => c && stCanSend(c)).map((c) => ({ key: c.key, url: STX.urlFor(c), cms: STX.cmsFor(c) }));
+    if (!items.length) return;
+    const r = await stDo(() => dp.call('st:send', items));
+    if (!r) return;
+    const n = (s) => r.results.filter((x) => x.state === s).length;
+    r.results.forEach((x) => { if (x.state !== 'error') S.st.sel.delete(x.key); });
+    toast(`ST Digital: ${n('created')} sent${n('already') ? `, ${n('already')} already requested` : ''}${n('error') ? `, ${n('error')} failed` : ''}`, n('error') ? 'error' : 'ok');
+  }
+  $('cr-st').addEventListener('click', async (e) => {
+    if (e.target.closest('[data-stopen]')) { dp.call('st:open').catch(showError); return; }
+    const o = e.target.closest('[data-cropen]'); if (o) { dp.call('shell:open', o.dataset.cropen).catch(showError); return; }
+    if (e.target.closest('[data-stcheck]')) { const r = await stDo(() => dp.call('st:list')); if (r) toast(`ST Digital: ${r.docs.length} request${r.docs.length === 1 ? '' : 's'} found ✓`, 'ok'); return; }
+    const s1 = e.target.closest('[data-stsend]'); if (s1) { await stSend([s1.dataset.stsend]); return; }
+    if (e.target.closest('[data-stsendsel]')) { const ks = [...S.st.sel]; if (ks.length && confirm(`Send ${ks.length} claim${ks.length === 1 ? '' : 's'} to ST Digital (one request per video)?`)) await stSend(ks); return; }
+    const um = e.target.closest('[data-stunmark]'); if (um) { try { await dp.call('copyright:stSet', um.dataset.stunmark, { marked: false }); S.st.sel.delete(um.dataset.stunmark); crSet(await dp.call('copyright:get')); } catch (er) { showError(er); } }
+  });
+  $('cr-st').addEventListener('change', async (e) => {
+    const sa = e.target.closest('#st-selall'); if (sa) { stRows().filter(stCanSend).forEach((c) => (sa.checked ? S.st.sel.add(c.key) : S.st.sel.delete(c.key))); renderST(); return; }
+    const cb = e.target.closest('input[data-stsel]'); if (cb) { cb.checked ? S.st.sel.add(cb.dataset.stsel) : S.st.sel.delete(cb.dataset.stsel); renderST(); return; }
+    const cm = e.target.closest('select[data-stcms]'); if (cm) { try { await dp.call('copyright:stSet', cm.dataset.stcms, { cms: cm.value }); crSet(await dp.call('copyright:get')); } catch (er) { showError(er); } }
+  });
+  dp.on('st:progress', (p) => { if (!p) return; if (p.text) S.st.prog = p.text; if (S.cr.view === 'st') renderST(); });
+
+  // ---------- COPYRIGHT: Gmail sending (v1.6.4) ----------
+  // Separate Gmail sign-in (gmail.send + email). One or more sender accounts; one is "From".
+  S.gm = { accounts: [], from: '', loaded: false };
+  S.cr.sel = new Set();
+  function gmSet(v) { if (!v) return; S.gm.accounts = v.accounts || []; S.gm.from = v.from || ''; S.gm.loaded = true; renderMailAcct(); }
+  function renderMailAcct() {
+    const el = $('cr-mailacct'); if (!el) return;
+    const a = S.gm.accounts;
+    el.innerHTML = `<div class="x-cr-ma"><span class="x-cr-ma-h">✉ Email account</span>
+      ${a.length ? a.map((x) => `<span class="x-cr-ma-acc${x.email === S.gm.from ? ' is-from' : ''}"><label title="Send from this account"><input type="radio" name="gmfrom" value="${esc(x.email)}" ${x.email === S.gm.from ? 'checked' : ''}/> ${esc(x.email)}${x.email === S.gm.from ? ' <b class="x-tiny">(From)</b>' : ''}</label><button type="button" class="x-btn x-btn--sm" data-gmrc="${esc(x.email)}" title="Sign in again">↻</button><button type="button" class="x-btn x-btn--sm" data-gmdel="${esc(x.email)}" title="Disconnect">✕ Disconnect</button></span>`).join('') : '<span class="x-tiny">Connect a Gmail account to send claim emails directly from the app. · Gmail connect karke app se hi email bhejein.</span>'}
+      <button type="button" class="x-btn x-btn--sm${a.length ? '' : ' x-btn--grad'}" data-gmadd="1">+ Connect Gmail</button></div>`;
+  }
+  async function gmConnect() {
+    const close = modal('<h3>Connect Gmail</h3><p class="x-muted">Google sign-in has opened. Choose the Gmail account to send from and allow <b>Send email on your behalf</b>.</p><p class="x-tiny" style="margin-top:10px"><span class="x-spin"></span> Waiting…</p><div class="x-actions"><button class="x-btn" data-close>Cancel</button></div>');
+    try { const r = await dp.call('gmail:connect'); close(); gmSet(r); toast(`Gmail connected: ${r.email} ✓`, 'ok'); return true; }
+    catch (e) { close(); if (e.code !== 'CANCELED') showError(e); return false; }
+  }
+  $('cr-mailacct').addEventListener('click', async (e) => {
+    if (e.target.closest('[data-gmadd]') || e.target.closest('[data-gmrc]')) { await gmConnect(); return; }
+    const d = e.target.closest('[data-gmdel]');
+    if (d) { if (!confirm(`Disconnect ${d.dataset.gmdel}? (Emails already sent stay in the history.)`)) return; try { gmSet(await dp.call('gmail:disconnect', d.dataset.gmdel)); toast('Email account disconnected', 'ok'); } catch (er) { showError(er); } }
+  });
+  $('cr-mailacct').addEventListener('change', async (e) => { const r = e.target.closest('input[name=gmfrom]'); if (!r) return; try { gmSet(await dp.call('gmail:setFrom', r.value)); } catch (er) { showError(er); } });
+  function crGroups(rows) {
+    const m = new Map();
+    for (const c of rows) { const k = c.company || 'Unknown company'; if (!m.has(k)) m.set(k, []); m.get(k).push(c); }
+    return [...m].map(([company, list]) => ({ company, rows: list }));
+  }
+  function crHistory(key) {
+    const c = S.cr.claims.find((x) => x.key === key); if (!c) return;
+    const list = (c.emails || []).slice().reverse();
+    modal(`<h3>Email history</h3><p class="x-tiny">${esc(c.videoTitle || '')} · ${esc(c.company || '')}${c.song ? ' · ' + esc(c.song) : ''}</p>
+      <div class="x-list" style="margin-top:10px">${list.map((m) => `<div class="x-lv-row"><div class="x-lv-main"><p style="font:var(--type-body-strong)">${esc(m.subject)}</p><p class="x-tiny">${esc(fmtDate(m.at))} · To: ${esc(m.to)}${m.from ? ' · From: ' + esc(m.from) : ''}</p></div><span class="x-chip x-chip--ok">Sent</span></div>`).join('') || '<div class="x-empty">No email sent from the app yet.</div>'}</div>
+      <div class="x-actions"><button class="x-btn x-btn--grad" data-close>OK</button></div>`);
+  }
+  // Composer for one company (index i of groups); Send goes through Gmail, "Open in Gmail" stays as the fallback.
+  function crCompose(groups, i, stats) {
+    stats = stats || { sent: 0, failed: 0, skipped: 0 };
+    if (i >= groups.length) {
+      if (groups.length > 1 || stats.failed) toast(`Emails: ${stats.sent} sent${stats.failed ? `, ${stats.failed} failed` : ''}${stats.skipped ? `, ${stats.skipped} skipped` : ''}`, stats.failed ? 'error' : 'ok');
+      return;
+    }
+    const g = groups[i]; const co = g.company; const rows = g.rows;
+    const full = CR.emailText(co, rows);
     const m = full.match(/^Subject: (.*)\n\n?/); const subject = m ? m[1] : 'Request to Release Copyright Claim'; const body = m ? full.slice(m[0].length) : full;
     const saved = (S.cr.emails || {})[co] || '';
-    const el = document.createElement('div');
-    const close = modal(`<div class="x-cr-mail"><h3>Send email${co !== '__all' ? ' · ' + esc(co) : ''}</h3>
+    const accs = S.gm.accounts; const multi = groups.length > 1;
+    const fromHtml = accs.length
+      ? `<div class="x-field"><label>From</label><select name="from">${accs.map((a) => `<option value="${esc(a.email)}" ${a.email === S.gm.from ? 'selected' : ''}>${esc(a.email)}</option>`).join('')}</select></div>`
+      : '<p class="x-tiny x-cr-nomail">No email account connected. <button type="button" class="x-btn x-btn--sm" data-gmconnect>+ Connect Gmail</button> to send from the app, or use "Open in Gmail".</p>';
+    const close = modal(`<div class="x-cr-mail"><h3>${multi ? `Email ${i + 1} of ${groups.length} · ` : 'Send email · '}${esc(co)}</h3>
+      ${fromHtml}
       <div class="x-field"><label>Company email (To)</label><input type="email" name="to" value="${esc(saved)}" placeholder="e.g. copyright@company.com"/></div>
-      ${co !== '__all' ? '<label class="x-tiny" style="display:flex;gap:6px;align-items:center;margin:-4px 0 8px"><input type="checkbox" name="remember" checked/> Remember this company&#39;s email</label>' : ''}
+      <label class="x-tiny" style="display:flex;gap:6px;align-items:center;margin:-4px 0 8px"><input type="checkbox" name="remember" checked/> Remember this company&#39;s email</label>
       <div class="x-field"><label>Subject</label><input type="text" name="su" value="${esc(subject)}"/></div>
       <div class="x-field"><label>Message (${rows.length} video${rows.length > 1 ? 's' : ''})</label><textarea name="body">${esc(body)}</textarea></div>
-      <p class="x-err" data-err hidden></p>
-      <div class="x-actions"><button class="x-btn" data-close>Cancel</button><button class="x-btn" data-copy>⧉ Copy</button><button class="x-btn x-btn--grad" data-gmail>✉ Open in Gmail</button></div></div>`);
-    const root = document.querySelector('.x-cr-mail'); const v = (n) => root.querySelector(`[name=${n}]`);
+      <p class="x-tiny" data-status hidden></p><p class="x-err" data-err hidden></p>
+      <div class="x-actions"><button class="x-btn" data-close>Cancel</button>${multi ? '<button class="x-btn" data-skip>Skip</button>' : ''}<button class="x-btn" data-copy>⧉ Copy</button><button class="x-btn" data-gmail>✉ Open in Gmail</button><button class="x-btn x-btn--grad" data-send ${accs.length ? '' : 'disabled'}>➤ Send</button></div></div>`);
+    const root = [...document.querySelectorAll('.x-cr-mail')].pop(); const v = (n) => root.querySelector(`[name=${n}]`);
+    const er = root.querySelector('[data-err]'); const stEl = root.querySelector('[data-status]');
+    const showErr = (msg) => { er.textContent = msg; er.hidden = false; };
+    const toOk = () => { const to = v('to').value.trim(); if (!to || !/^[^\s@,]+@[^\s@,]+\.[^\s@,]+(\s*[,;]\s*[^\s@,]+@[^\s@,]+\.[^\s@,]+)*$/.test(to)) { showErr('Enter a valid email address (e.g. name@company.com).'); return null; } return to; };
     const remember = async () => { const r = v('remember'); if (r && r.checked && co !== '__all') { try { await dp.call('copyright:setEmail', co, v('to').value.trim()); S.cr.emails = { ...(S.cr.emails || {}), [co]: v('to').value.trim() }; } catch (_) {} } };
+    const next = () => { close(); crCompose(groups, i + 1, stats); };
+    const gc = root.querySelector('[data-gmconnect]'); if (gc) gc.onclick = async () => { if (await gmConnect()) { close(); crCompose(groups, i, stats); } };
+    const sk = root.querySelector('[data-skip]'); if (sk) sk.onclick = () => { if (g.fail) stats.failed++; else stats.skipped++; next(); };
     root.querySelector('[data-copy]').onclick = async () => { await remember(); crCopy(`Subject: ${v('su').value}\n\n${v('body').value}`); };
     root.querySelector('[data-gmail]').onclick = async () => {
-      const to = v('to').value.trim(); const er = root.querySelector('[data-err]');
-      if (to && !/^[^\s@,]+@[^\s@,]+\.[^\s@,]+(\s*,\s*[^\s@,]+@[^\s@,]+\.[^\s@,]+)*$/.test(to)) { er.textContent = 'Enter a valid email address (e.g. name@company.com).'; er.hidden = false; return; }
+      er.hidden = true; const to = v('to').value.trim();
+      if (to && !toOk()) return;
       await remember();
-      try { const r = await dp.call('copyright:gmail', { to, subject: v('su').value, body: v('body').value }); close(); toast(r && r.cut ? 'Gmail opened. The message was long, so the full text is on your clipboard; press Ctrl+V to paste it.' : 'Gmail opened ✓ Review the message and click Send. (It is also on your clipboard.)', 'ok'); }
+      try { const r = await dp.call('copyright:gmail', { to, subject: v('su').value, body: v('body').value }); toast(r && r.cut ? 'Gmail opened. The message was long, so the full text is on your clipboard; press Ctrl+V to paste it.' : 'Gmail opened ✓ Review the message and click Send. (It is also on your clipboard.)', 'ok'); next(); }
       catch (e) { showError(e); }
     };
+    root.querySelector('[data-send]').onclick = async () => {
+      er.hidden = true; const to = toOk(); if (!to) return;
+      if (!v('su').value.trim()) { showErr('Enter a subject.'); return; }
+      const b = root.querySelector('[data-send]'); b.disabled = true; b.innerHTML = '<span class="x-spin"></span> Sending…';
+      stEl.hidden = true;
+      await remember();
+      try {
+        const r = await dp.call('gmail:send', { from: v('from') ? v('from').value : S.gm.from, to, subject: v('su').value, body: v('body').value, keys: rows.map((c) => c.key) });
+        stats.sent++; g.fail = false; toast(`Email sent to ${r.to} ✓`, 'ok');
+        rows.forEach((c) => S.cr.sel.delete(c.key));
+        try { crSet(await dp.call('copyright:get')); } catch (_) { renderCopyright(); }
+        next();
+      } catch (e) {
+        g.fail = true;
+        showErr('Not sent: ' + (e.message || e));
+        stEl.textContent = 'You can fix it and click Send again, or use "Open in Gmail".'; stEl.hidden = false;
+        b.disabled = false; b.textContent = '➤ Send again';
+      }
+    };
+  }
+
+  $('cr-email').addEventListener('click', () => {
+    const sel = S.cr.claims.filter((c) => S.cr.sel.has(c.key) && CR.isActive(c));
+    const rows = sel.length ? sel : crRows().rows.filter(CR.isActive); if (!rows.length) return;
+    crCompose(crGroups(rows), 0);
   });
+  $('cr-selall').addEventListener('change', () => {
+    const cur = [...$('cr-body').querySelectorAll('input[data-crsel]')].map((x) => x.dataset.crsel);
+    cur.forEach((k) => ($('cr-selall').checked ? S.cr.sel.add(k) : S.cr.sel.delete(k))); renderCopyright();
+  });
+  $('cr-body').addEventListener('change', (e) => { const cb = e.target.closest('input[data-crsel]'); if (!cb) return; cb.checked ? S.cr.sel.add(cb.dataset.crsel) : S.cr.sel.delete(cb.dataset.crsel); renderCopyright(); });
   $('cr-body').addEventListener('click', async (e) => {
     const c = e.target.closest('[data-crcopy]'); if (c) { crCopy(c.dataset.crcopy); return; }
+    const ml = e.target.closest('[data-crmail]'); if (ml) { const cl = S.cr.claims.find((x) => x.key === ml.dataset.crmail); if (cl) crCompose(crGroups([cl]), 0); return; }
+    const hi = e.target.closest('[data-crhist]'); if (hi) { crHistory(hi.dataset.crhist); return; }
+    const sm = e.target.closest('[data-crstmark]'); if (sm) { try { await dp.call('copyright:stSet', sm.dataset.crstmark, { marked: true }); crSet(await dp.call('copyright:get')); toast('Moved to the ST Digital tab ✓', 'ok'); } catch (er) { showError(er); } return; }
     const o = e.target.closest('[data-cropen]'); if (o) { dp.call('shell:open', o.dataset.cropen).catch(showError); return; }
     const r = e.target.closest('[data-crrel]'); if (r) { try { await dp.call('copyright:toggleReleased', r.dataset.crrel); crSet(await dp.call('copyright:get')); } catch (er) { showError(er); } return; }
     const dr = e.target.closest('[data-crdelrel]'); if (dr) { try { await dp.call('copyright:removeReleased', [dr.dataset.crdelrel]); crSet(await dp.call('copyright:get')); } catch (er) { showError(er); } return; }
@@ -1834,6 +2108,8 @@
       if (S.accounts.youtube[0]) S.lv.yt.add(S.accounts.youtube[0].id);
       renderLive();
       try { crSet(await dp.call('copyright:get')); } catch (_) {}
+      try { gmSet(await dp.call('gmail:list')); } catch (_) { renderMailAcct(); }
+      renderChannelArt();
       const up = S.jobs.find((j) => j.status === 'uploading' || j.status === 'queued');
       if (up) { S.activeJob = up.id; showProgress(up); }
       $('foot-right').textContent = (S.cfg.youtubeReady && S.cfg.facebookReady) ? 'Setup complete' : 'Setup: Settings > Developer setup';

@@ -190,6 +190,7 @@
   }
 
   // io: { load() -> object|null, save(obj) }  (web: localStorage 'dpw.copyright')
+  const STX = () => (typeof window !== 'undefined' && window.STText) || (typeof require === 'function' ? require('./sttext') : null);
   class CopyrightStore {
     constructor(io) {
       this.io = io || { load: () => null, save: () => {} };
@@ -270,6 +271,34 @@
       const gone = new Set(del.map((c) => c.key));
       this.data.claims = this.data.claims.filter((c) => !gone.has(c.key));
       this.data.dismissed = [...dis].slice(-5000); this.save(); return del.length;
+    }
+    // v1.6.4: emails sent from the app (Gmail). Logged on each claim of the email; claim shows "Email sent" + date.
+    logEmail(keys, entry) {
+      const want = new Set(keys || []); const at = (entry && entry.at) || new Date().toISOString(); let n = 0;
+      const e = { at, from: String(entry.from || ''), to: String(entry.to || ''), subject: String(entry.subject || ''), id: entry.id || '' };
+      for (const c of this.data.claims) if (want.has(c.key)) { c.emails = (c.emails || []).concat([e]).slice(-20); c.emailSentAt = at; n++; }
+      this.save(); return n;
+    }
+    // v1.6.4: ST Digital (cms.stdigital.in) state per claim: c.st = { marked, cms, requested, requestedAt, status, checkedAt, error }
+    stSet(key, patch) {
+      const c = this.data.claims.find((x) => x.key === key); if (!c) throw new Error('Claim not found.');
+      c.st = { ...(c.st || {}), ...(patch || {}) }; this.save(); return c;
+    }
+    stApply(docs, results, now = new Date().toISOString()) {
+      const ST = STX();
+      const byKey = new Map((results || []).map((r) => [r.key, r]));
+      for (const c of this.data.claims) {
+        const r = byKey.get(c.key);
+        if (!ST.isST(c) && !r) continue;
+        const st = { ...(c.st || {}) };
+        const doc = (r && r.doc) || (docs ? ST.matchDoc(docs, ST.urlFor(c)) : null);
+        if (r) { st.cms = r.cms || st.cms; if (r.state === 'error') st.error = r.error; else delete st.error; if (r.state === 'created') st.requestedAt = now; if (r.state === 'already') st.already = true; }
+        if (doc) { st.requested = true; st.status = doc.status || ''; st.requestedAt = st.requestedAt || doc.createdAt || now; if (!st.cms && doc.cms) st.cms = doc.cms; }
+        else if (docs && !r) { st.requested = false; delete st.status; }
+        if (docs) st.checkedAt = now;
+        c.st = st;
+      }
+      this.save(); return this.view();
     }
     setEmail(company, email) {
       company = String(company || '').trim(); email = String(email || '').trim();
