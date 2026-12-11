@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '1.9.2-web';
+  const VERSION = '1.9.3-web';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -1137,7 +1137,7 @@
   // ---------- 1.7.0-web: YouTube Studio steps (end screen, cards, community post) through the Helper extension 1.5.0 ----------
   // There is no public API for these. Each step is stored on the job (job.studio[]) and runs after the upload, in the user's own
   // signed-in Chrome, via the extension. "Still processing" -> retried every 5 minutes (up to 3 hours). Keep this tab open.
-  const STUDIO_EXT_MIN = '1.7.1';
+  const STUDIO_EXT_MIN = '1.7.2';
   const STUDIO_LABEL = { rights: 'Rights management', monetize: 'Monetization', endscreen: 'End screen', cards: 'Cards', community: 'Community post' };
   // existing videos ("Fix Ads off"): job-like entries { id, title, yt: { channelId, videoId }, studio: [] } run by the same queue
   const fixes = { list: ls.get('studioFix', []) };
