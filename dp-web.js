@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '1.7.1-web';
+  const VERSION = '1.7.2-web';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -1081,7 +1081,7 @@
   // ---------- 1.7.0-web: YouTube Studio steps (end screen, cards, community post) through the Helper extension 1.5.0 ----------
   // There is no public API for these. Each step is stored on the job (job.studio[]) and runs after the upload, in the user's own
   // signed-in Chrome, via the extension. "Still processing" -> retried every 5 minutes (up to 3 hours). Keep this tab open.
-  const STUDIO_EXT_MIN = '1.5.2';
+  const STUDIO_EXT_MIN = '1.5.3';
   const STUDIO_LABEL = { rights: 'Rights management', monetize: 'Monetization', endscreen: 'End screen', cards: 'Cards', community: 'Community post' };
   // existing videos ("Fix Ads off"): job-like entries { id, title, yt: { channelId, videoId }, studio: [] } run by the same queue
   const fixes = { list: ls.get('studioFix', []) };
@@ -1104,7 +1104,14 @@
   const findStudioOwner = (id) => getJob(id) || fixes.list.find((f) => f.id === id);
   function studioPending() {
     const now = Date.now(); const out = [];
-    for (const j of [...store.jobs, ...fixes.list]) if (j.yt && j.yt.videoId && Array.isArray(j.studio)) for (const s of j.studio) if (s.status === 'pending' && (!s.nextAt || new Date(s.nextAt).getTime() <= now)) out.push([j, s]);
+    for (const j of [...store.jobs, ...fixes.list]) if (j.yt && j.yt.videoId && Array.isArray(j.studio)) for (const s of j.studio) {
+      if (s.status !== 'pending' || (s.nextAt && new Date(s.nextAt).getTime() > now)) continue;
+      // 1.7.2: Monetization only after Rights management is really saved (Studio keeps Ads off while Rights is unsaved)
+      const rights = s.type === 'monetize' && j.studio.find((x) => x.type === 'rights');
+      if (rights && rights.status === 'pending') continue;
+      if (rights && rights.status === 'failed') { Object.assign(s, { status: 'failed', error: 'Waiting on Rights management, which failed. Fix Rights, then Retry Studio setup.' }); continue; }
+      out.push([j, s]);
+    }
     return out;
   }
   async function studioTick() {
@@ -1118,7 +1125,7 @@
       try { const v = await extSend({ op: 'hello' }, 4000); st = { ok: true, version: (v && v.version) || '' }; } catch (e) { st = { ok: false, error: e.message }; }
       for (const [job, s] of todo) {
         if (!st.ok || verLt(st.version, STUDIO_EXT_MIN)) {
-          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.5.2 in this Chrome (Copyright > Chrome extension setup).';
+          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.5.3 in this Chrome (Copyright > Chrome extension setup).';
           s.nextAt = new Date(Date.now() + 5 * 60 * 1000).toISOString(); s.attempts += 1;
           if (s.attempts > 288) { s.status = 'failed'; }
           continue;

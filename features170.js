@@ -31,7 +31,7 @@
   function removeLine(desc, line) { return String(desc || '').split('\n').filter((l) => l.trim() !== line.trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim(); }
   async function extStatus(force) {
     if (!force && ext.st && Date.now() - ext.at < 60000) return ext.st;
-    try { ext.st = await dp().call('ext:status'); } catch (_) { ext.st = { ok: false, studio: false, min: '1.5.2' }; }
+    try { ext.st = await dp().call('ext:status'); } catch (_) { ext.st = { ok: false, studio: false, min: '1.5.3' }; }
     ext.at = Date.now(); return ext.st;
   }
   function extWarnHtml(st) {
@@ -179,7 +179,7 @@
       let done = false; const finish = (v) => { if (done) return; done = true; resolve(v); };
       const es = x.endscreen ? { ...x.endscreen } : null; let esState = es ? { ...es } : {}; const esObj = () => esState; const cards = (x.cards || []).map((c) => ({ ...c }));
       A.modal(`<div class="x7-pick x7-studio"><h3>End screen &amp; cards</h3>
-        <p class="x-tiny" style="margin-bottom:10px">YouTube has no public API for these. They are applied in YouTube Studio by the DualPost Studio Helper extension 1.5.2 in this Chrome, after the video has processed (retried every 2 minutes while Studio says it is still processing). YouTube must be signed in in this Chrome. Keep this tab open.</p>
+        <p class="x-tiny" style="margin-bottom:10px">YouTube has no public API for these. They are applied in YouTube Studio by the DualPost Studio Helper extension 1.5.3 in this Chrome, after the video has processed (retried every 2 minutes while Studio says it is still processing). YouTube must be signed in in this Chrome. Keep this tab open.</p>
         <div data-ext></div>
         <div class="x-field"><label>End screen</label><select data-es>
           <option value="">None</option><option value="import">Import end screen from a video</option><option value="best">Template: ${ES_LABEL.best}</option><option value="video">Template: ${ES_LABEL.video}</option><option value="playlist">Template: ${ES_LABEL.playlist}</option></select>
@@ -240,7 +240,7 @@
       let done = false; const finish = (v) => { if (done) return; done = true; resolve(v); };
       const r = { ...newRights(), ...(x.rights || {}) }; r.artists = [...(r.artists || [])]; r.genres = [...(r.genres || [])];
       A.modal(`<div class="x7-pick x7-rights"><h3>Rights management</h3>
-        <p class="x-tiny" style="margin-bottom:10px">For channels linked to a CMS (Content ID). Not in the public YouTube API: the DualPost Studio Helper extension 1.5.2 fills Studio's Rights management for this video after the upload (YouTube signed in in this Chrome; keep this tab open).</p>
+        <p class="x-tiny" style="margin-bottom:10px">For channels linked to a CMS (Content ID). Not in the public YouTube API: the DualPost Studio Helper extension 1.5.3 fills Studio's Rights management for this video after the upload (YouTube signed in in this Chrome; keep this tab open).</p>
         <div data-ext></div>
         <div class="x7-grid">
           <div class="x-field"><label>Ownership</label><select data-own><option value="global">Global (all territories)</option><option value="territories">Specific territories</option></select><input type="text" data-terr placeholder="Territories, e.g. IN, NP" hidden/></div>
@@ -473,9 +473,9 @@
         <div class="x-field"><label>More playlists</label><div class="x7-row"><button class="x-btn x-btn--sm" type="button" data-x7="playlists">▶ Choose playlists</button></div></div>
         <div class="x-field"><label for="x7-up-lang">Video language</label><select id="x7-up-lang">${LANGS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
       </div>
-      <div class="x-field"><label>End screen &amp; cards</label><div class="x7-row"><button class="x-btn x-btn--sm" type="button" data-x7="studio">▦ Set up end screen &amp; cards</button><span class="x-hint">Applied in YouTube Studio after processing (Helper extension 1.5.2).</span></div></div>
+      <div class="x-field"><label>End screen &amp; cards</label><div class="x7-row"><button class="x-btn x-btn--sm" type="button" data-x7="studio">▦ Set up end screen &amp; cards</button><span class="x-hint">Applied in YouTube Studio after processing (Helper extension 1.5.3).</span></div></div>
       <label class="x-switch"><input type="checkbox" id="x7-up-setup"/><span class="x-track"></span>Studio setup after upload: save Rights management, Monetization On, Ad suitability</label>
-      <p class="x-hint x7-hint">Fixes "Ads off" on API uploads. Runs in YouTube Studio after processing (Helper extension 1.5.2). Default in Settings.</p>
+      <p class="x-hint x7-hint">Fixes "Ads off" on API uploads. Runs in YouTube Studio after processing (Helper extension 1.5.3). Default in Settings.</p>
       <label class="x-switch"><input type="checkbox" id="x7-up-comm"/><span class="x-track"></span>Create a community post when published</label>
       <textarea id="x7-up-commtext" placeholder="Post text (the video link is added automatically)" hidden style="margin-top:8px;min-height:70px"></textarea>
       <div class="x7-sumrow" id="x7-up-sum"></div>`;
@@ -808,7 +808,7 @@
     const yt = A.S.accounts.youtube; if (!yt.length) return A.toast('Connect a YouTube channel first.', 'error');
     const sc = setupCfg();
     A.modal(`<div class="x7-pick"><h3>Fix "Ads off" for existing videos</h3>
-      <p class="x-tiny" style="margin-bottom:10px">For videos already uploaded: saves Rights management (applies your upload policy), turns Monetization On and submits Ad suitability "None of the above" in YouTube Studio, through the Helper extension 1.5.2 in this Chrome.</p>
+      <p class="x-tiny" style="margin-bottom:10px">For videos already uploaded: saves Rights management (applies your upload policy), turns Monetization On and submits Ad suitability "None of the above" in YouTube Studio, through the Helper extension 1.5.3 in this Chrome.</p>
       <div data-ext></div>
       <div class="x-field"><label>Channel</label><select data-ch>${yt.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join('')}</select></div>
       <div class="x-field"><label>Videos</label><div class="x7-row"><button class="x-btn x-btn--sm" data-pick>+ Choose videos</button><span class="x-tiny" data-n>None chosen</span></div><div class="x7-sumrow" data-sel></div></div>
@@ -858,7 +858,7 @@
     if (!el) { el = document.createElement('div'); el.className = 'x-card'; el.id = 'x7-set'; el.style.marginTop = '14px'; host.insertAdjacentElement('afterend', el); }
     const sc = setupCfg();
     el.innerHTML = `<h3 style="margin-bottom:4px">Studio setup after upload</h3>
-      <p class="x-tiny" style="margin-bottom:10px">Videos uploaded through the YouTube API start with "Ads off" and unsaved Rights management. With this on, the DualPost Studio Helper extension 1.5.2 opens YouTube Studio in your Chrome after processing and saves Rights management, turns Monetization On and submits Ad suitability ("None of the above"). You can switch it off per video.</p>
+      <p class="x-tiny" style="margin-bottom:10px">Videos uploaded through the YouTube API start with "Ads off" and unsaved Rights management. With this on, the DualPost Studio Helper extension 1.5.3 opens YouTube Studio in your Chrome after processing and saves Rights management, turns Monetization On and submits Ad suitability ("None of the above"). You can switch it off per video.</p>
       <div data-ext></div>
       <label class="x-switch"><input type="checkbox" data-k="enabled" ${sc.enabled !== false ? 'checked' : ''}/><span class="x-track"></span>Run Studio setup for every new upload (default)</label>
       <label class="x-switch x7-sw-sm"><input type="checkbox" data-k="rights" ${sc.rights ? 'checked' : ''}/><span class="x-track"></span>Rights management: fill Artists and Save (applies the upload policy)</label>

@@ -33,3 +33,10 @@ Limits:
 - Rights management needs a CMS-linked channel; Monetization needs a YPP channel; community posts need an eligible channel (the error is shown if the post box is missing). Posting for a brand channel switches youtube.com in that Chrome to that channel.
 - Artist search by name uses `search.list` (100 quota units); @handle lookup costs 1 unit.
 - OAuth scopes unchanged (`youtube.upload`, `youtube`, `youtube.readonly`): `youtube` already covers playlists.insert / playlistItems.insert / search.list, so no reconnect is needed.
+
+## 1.7.2-web (Helper extension 1.5.3)
+
+- Rights management: Song / Custom ID / Label / Artists / Genres are now typed with real key input (Studio ignored the synthetic events, so the Artists chip was never created and Studio refused the Save while the app still showed "Done"). Each artist chip is checked, inline Studio errors and an unsaved Save button are detected, and the video is reloaded and Rights read back before the step is marked Done.
+- Monetization waits until Rights management is really Done (and fails with a clear reason if Rights failed).
+- Helper: the Studio window now closes about 10 s after the last step (the old 5-minute timer died when Chrome put the extension to sleep), a left-over window is closed when the extension wakes, and the Google account slot per channel is remembered so Studio opens on the right account at once (much faster).
+- Update: remove the old Helper extension and Load unpacked `dualpost-helper-extension.zip` again (1.5.3), then "↻ Retry Studio setup" on failed videos.
