@@ -1,7 +1,9 @@
-// DualPost Studio Helper 1.4.0 — runs commands on YouTube Studio (and, since 1.4.0, ST Digital cms.stdigital.in) in your normal Chrome, for:
+// DualPost Studio Helper 1.5.0 — runs commands on YouTube Studio (and, since 1.4.0, ST Digital cms.stdigital.in) in your normal Chrome, for:
 //  1. the DualPost desktop app (local bridge on 127.0.0.1, long-poll; unchanged since 1.2.0), and
 //  2. the DualPost web page (chrome.runtime.onMessageExternal; only the origins in manifest "externally_connectable").
 // No password or cookie ever leaves your PC: Studio data goes only to the DualPost app / the DualPost tab in this Chrome.
+// 1.5.0: studio.js adds end screens, cards and community posts for the web page (ops studio-endscreen / studio-cards / studio-community).
+importScripts('studio.js');
 let running = false;
 
 function check(tabId, u) {
@@ -56,6 +58,8 @@ async function webTabId() {
 }
 function webClose() { clearTimeout(webIdle); const w = webWin; webWin = null; webTab = null; if (w != null) chrome.windows.remove(w).catch(() => {}); }
 async function webRun(msg) {
+  if (msg && typeof msg.op !== 'string' && typeof msg.type === 'string') msg = { ...msg, op: msg.type };
+  if (msg && SD_OPS.has(msg.op)) return studioRun(msg);
   if (!msg || typeof msg.op !== 'string' || !WEB_OPS.has(msg.op)) throw new Error('unknown op ' + (msg && msg.op));
   if (msg.op === 'hello') return { version: chrome.runtime.getManifest().version, id: chrome.runtime.id, desktopBridge: running };
   if (msg.op === 'bye') { webClose(); return true; }
