@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '1.8.0-web';
+  const VERSION = '1.9.0-web';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -532,7 +532,16 @@
       const file = files.get(job.file.path);
       if (!file) throw AppError('The video file is not attached in this tab anymore (the page was reloaded). Add the video again.', 'NO_FILE');
       const resource = buildVideoResource({ title: job.title, description: job.description, tags: job.tags, categoryId: job.yt.categoryId, privacy: job.yt.privacy, madeForKids: job.yt.madeForKids, publishAt: job.publishAt, defaultLanguage: job.yt.defaultLanguage, defaultAudioLanguage: job.yt.defaultAudioLanguage });
-      const video = await uploadVideo({
+      // 1.9.0: upload through the YouTube Studio upload dialog (Rights management + Monetization + Ad suitability are filled
+      // during the upload, like doing it by hand). Falls back to the API upload when the Helper extension is not there.
+      let video = null; let viaStudio = null;
+      const ss = store.settings.studioSetup || {};
+      if (ss.viaStudio !== false && ss.enabled !== false && job.setup !== false) {
+        let v = ''; try { v = ((await extSend({ op: 'hello' }, 4000)) || {}).version || ''; } catch (_) {}
+        if (v && !verLt(v, '1.7.0')) viaStudio = await studioUpload(job, file, ctl.signal);
+      }
+      if (viaStudio) video = { id: viaStudio.videoId, status: { privacyStatus: 'private' } };
+      else video = await uploadVideo({
         chId: job.yt.channelId, file, resource, notify: job.yt.notifySubscribers, session: job.yt.session, retries, signal: ctl.signal,
         onSession: (s) => setPlat(job, 'yt', { session: s }, true),
         onProgress: (sent, total) => { const pct = Math.floor((sent / total) * 100); if (pct !== job.yt.progress) { job.yt.progress = pct; emit('job:progress', { jobId: job.id, platform: 'yt', pct, sent, total }); saveJobs(true); } },
@@ -540,13 +549,24 @@
       });
       const id = video.id;
       if (!id) throw AppError('YouTube did not return a video id.', 'NO_ID', 'retry');
-      bumpQuota();
+      if (viaStudio) {
+        // details Studio's dialog did not set: tags, category, languages, final visibility / schedule
+        try {
+          const res = buildVideoResource({ title: job.title, description: job.description, tags: job.tags, categoryId: job.yt.categoryId, privacy: job.yt.privacy, madeForKids: job.yt.madeForKids, publishAt: job.publishAt, defaultLanguage: job.yt.defaultLanguage, defaultAudioLanguage: job.yt.defaultAudioLanguage });
+          await yfetch(job.yt.channelId, 'PUT', `${API}/videos?part=snippet,status`, { id, snippet: res.snippet, status: res.status });
+        } catch (e) { job.yt.warnStudio = 'Visibility / tags: ' + e.message; }
+        for (const st of job.studio || []) {
+          if (st.type === 'rights' && viaStudio.rights) Object.assign(st, { status: 'done', error: null, doneAt: nowIso(), note: 'Filled in the Studio upload dialog' });
+          if (st.type === 'monetize' && (viaStudio.monetization || viaStudio.suitability)) Object.assign(st, { status: 'done', error: null, doneAt: nowIso(), note: 'Set in the Studio upload dialog', result: { monetization: viaStudio.monetization, suitability: viaStudio.suitability } });
+        }
+      } else bumpQuota();
       setPlat(job, 'yt', { videoId: id, url: `https://www.youtube.com/watch?v=${id}`, progress: 100, session: null, uploadedAt: nowIso(), uploadedPrivacy: video.status && video.status.privacyStatus });
       const warnings = [];
       if (job.thumbnail && files.has(job.thumbnail)) { try { await setThumbnail(job.yt.channelId, id, job.thumbnail); } catch (e) { warnings.push('Thumbnail: ' + e.message); } }
       const pls = [...new Set([job.yt.playlistId, ...(job.yt.playlistIds || [])].filter(Boolean))];
       job.yt.playlistsAdded = job.yt.playlistsAdded || [];
       for (const pl of pls) { if (job.yt.playlistsAdded.includes(pl)) continue; try { await addToPlaylist(job.yt.channelId, pl, id); job.yt.playlistsAdded.push(pl); } catch (e) { warnings.push('Playlist: ' + e.message); } }
+      if (job.yt.warnStudio) { warnings.push(job.yt.warnStudio); delete job.yt.warnStudio; }
       setPlat(job, 'yt', { status: 'done', warning: warnings.join(' | ') || null });
       studioArm(job);
     } catch (e) {
@@ -554,6 +574,42 @@
       if (e.code === 'AUTH' || e.code === 'HTTP_404') setPlat(job, 'yt', { session: null }, true);
       setPlat(job, 'yt', { status: 'failed', error: e.message, errorAction: e.action || null });
     }
+  }
+  async function studioUpload(job, file, signal) {
+    const rt = extApi(); if (!rt || !rt.connect || !EXT_ID) return null;
+    const rs = (job.studio || []).find((x) => x.type === 'rights'); const ms = (job.studio || []).find((x) => x.type === 'monetize');
+    let rights = null;
+    if (rs) { const rc = rightsConfig(job, rs.config); if (!rc.artists.length) rights = null; else { rights = { ...rc }; if (!(rs.config && rs.config.customIdAuto === false)) delete rights.customId; } }
+    const cfg = { title: job.title, description: job.description, madeForKids: !!job.yt.madeForKids, rights, monetize: !!(ms && ms.config && ms.config.monetize !== false), suitability: !!(ms && ms.config && ms.config.suitability !== false) };
+    const CH = 6 * 1024 * 1024; const size = file.size;
+    const b64 = (buf) => { const u = new Uint8Array(buf); let out = ''; for (let i = 0; i < u.length; i += 0x8000) out += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(out); };
+    const prog = (pct, note) => { job.yt.progress = pct; emit('job:progress', { jobId: job.id, platform: 'yt', pct, note }); };
+    return new Promise((resolve, reject) => {
+      let port; try { port = rt.connect(EXT_ID, { name: 'dp-studio-upload' }); } catch (e) { return resolve(null); }
+      let off = 0; let i = 0; let finished = false;
+      const end = (f, v) => { if (finished) return; finished = true; try { port.disconnect(); } catch (_) {} f(v); };
+      if (signal) signal.addEventListener('abort', () => end(reject, AppError('Upload paused.', 'CANCELED')), { once: true });
+      const sendNext = async () => {
+        if (off >= size) { port.postMessage({ end: true }); prog(50, 'Studio is uploading the file and filling Rights / Monetization…'); return; }
+        const buf = await file.slice(off, Math.min(off + CH, size)).arrayBuffer();
+        off += buf.byteLength; port.postMessage({ chunk: b64(buf), i: i++ });
+        prog(Math.floor((off / size) * 45), 'Handing the file to YouTube Studio…');
+      };
+      port.onDisconnect.addListener(() => { let le = null; try { le = rt.lastError; } catch (_) {} end(reject, AppError('The Helper extension stopped during the Studio upload' + (le && le.message ? ': ' + le.message : '') + '. Click Retry.', 'EXT_ERROR', 'retry')); });
+      port.onMessage.addListener((m) => {
+        if (!m) return;
+        if (m.error) return end(reject, AppError('Studio upload: ' + m.error, 'EXT_ERROR', 'retry'));
+        if (m.ready || m.ack != null) { sendNext().catch((e) => end(reject, AppError('Could not read the video file: ' + e.message, 'NO_FILE'))); return; }
+        if (m.progress != null) prog(50 + Math.floor((Number(m.progress) || 0) / 2), m.text ? 'Studio: ' + m.text : undefined);
+        if (m.stage) prog(job.yt.progress || 50, m.stage);
+        if (m.done) {
+          const r = m.result || {};
+          if (r.videoId) return end(resolve, { videoId: r.videoId, rights: r.ok && r.rights, monetization: r.ok && r.monetization, suitability: r.ok && r.suitability, error: r.ok ? null : r.error });
+          return end(reject, AppError('Studio upload: ' + (r.error || 'no video ID') + (r.step ? ` [step: ${r.step}]` : ''), 'EXT_ERROR', 'retry'));
+        }
+      });
+      port.postMessage({ start: { channelId: job.yt.channelId, name: file.name || 'video.mp4', type: file.type || 'video/mp4', size, cfg } });
+    });
   }
   function pause(id) {
     const job = getJob(id); if (!job) return null;
@@ -1081,7 +1137,7 @@
   // ---------- 1.7.0-web: YouTube Studio steps (end screen, cards, community post) through the Helper extension 1.5.0 ----------
   // There is no public API for these. Each step is stored on the job (job.studio[]) and runs after the upload, in the user's own
   // signed-in Chrome, via the extension. "Still processing" -> retried every 5 minutes (up to 3 hours). Keep this tab open.
-  const STUDIO_EXT_MIN = '1.6.0';
+  const STUDIO_EXT_MIN = '1.7.0';
   const STUDIO_LABEL = { rights: 'Rights management', monetize: 'Monetization', endscreen: 'End screen', cards: 'Cards', community: 'Community post' };
   // existing videos ("Fix Ads off"): job-like entries { id, title, yt: { channelId, videoId }, studio: [] } run by the same queue
   const fixes = { list: ls.get('studioFix', []) };
@@ -1125,7 +1181,7 @@
       try { const v = await extSend({ op: 'hello' }, 4000); st = { ok: true, version: (v && v.version) || '' }; } catch (e) { st = { ok: false, error: e.message }; }
       for (const [job, s] of todo) {
         if (!st.ok || verLt(st.version, STUDIO_EXT_MIN)) {
-          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.6.0 in this Chrome (Copyright > Chrome extension setup).';
+          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.7.0 in this Chrome (Copyright > Chrome extension setup).';
           s.nextAt = new Date(Date.now() + 5 * 60 * 1000).toISOString(); s.attempts += 1;
           if (s.attempts > 288) { s.status = 'failed'; }
           continue;
