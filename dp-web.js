@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '1.9.0-web';
+  const VERSION = '1.9.1-web';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -536,7 +536,7 @@
       // during the upload, like doing it by hand). Falls back to the API upload when the Helper extension is not there.
       let video = null; let viaStudio = null;
       const ss = store.settings.studioSetup || {};
-      if (ss.viaStudio !== false && ss.enabled !== false && job.setup !== false) {
+      if (ss.viaStudio === true && ss.enabled !== false && job.setup !== false) {
         let v = ''; try { v = ((await extSend({ op: 'hello' }, 4000)) || {}).version || ''; } catch (_) {}
         if (v && !verLt(v, '1.7.0')) viaStudio = await studioUpload(job, file, ctl.signal);
       }
