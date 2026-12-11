@@ -1,4 +1,4 @@
-// DualPost Studio Helper 1.5.0 — runs commands on YouTube Studio (and, since 1.4.0, ST Digital cms.stdigital.in) in your normal Chrome, for:
+// DualPost Studio Helper 1.5.2 — runs commands on YouTube Studio (and, since 1.4.0, ST Digital cms.stdigital.in) in your normal Chrome, for:
 //  1. the DualPost desktop app (local bridge on 127.0.0.1, long-poll; unchanged since 1.2.0), and
 //  2. the DualPost web page (chrome.runtime.onMessageExternal; only the origins in manifest "externally_connectable").
 // No password or cookie ever leaves your PC: Studio data goes only to the DualPost app / the DualPost tab in this Chrome.

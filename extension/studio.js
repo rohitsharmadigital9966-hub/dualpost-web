@@ -1,4 +1,4 @@
-// DualPost Studio Helper 1.5.0: YouTube Studio steps that have no public API (end screen, cards, community post).
+// DualPost Studio Helper 1.5.3: YouTube Studio steps that have no public API (end screen, cards, community post).
 // Loaded by sw.js (importScripts). Everything runs in a minimized tab of the user's own signed-in Chrome; nothing leaves the PC.
 // The page sends { op|type: 'studio-endscreen' | 'studio-cards' | 'studio-community', channelId, videoId, config }.
 // Reply: { ok: true } | { ok: false, processing: true } | { ok: false, error, step, retry? }.
@@ -7,18 +7,73 @@ const SD_OPS = new Set(['studio-endscreen', 'studio-cards', 'studio-rights', 'st
 let sdWin = null; let sdTab = null; let sdIdle = null; let sdChain = Promise.resolve();
 async function sdTabId() {
   if (sdTab != null) { try { await chrome.tabs.get(sdTab); return sdTab; } catch (_) { sdTab = null; sdWin = null; } }
-  const w = await chrome.windows.create({ url: 'about:blank', state: 'minimized', focused: false });
-  sdWin = w.id; sdTab = w.tabs[0].id; return sdTab;
+  const w = await chrome.windows.create({ url: 'about:blank', type: 'normal', state: 'normal', focused: true, width: 1280, height: 860, left: 20, top: 20 });
+  sdWin = w.id; sdTab = w.tabs[0].id;
+  try { await chrome.storage.session.set({ sdWin }); } catch (_) {}
+  return sdTab;
 }
-function sdClose() { clearTimeout(sdIdle); const w = sdWin; sdWin = null; sdTab = null; if (w != null) chrome.windows.remove(w).catch(() => {}); }
+// 1.5.2: the Studio window stays visible (not minimized) while a job runs. Chrome pauses rendering and animations in minimized
+// windows, which is why end screen tiles and the Monetization dropdown did not react and every step was slow.
+function sdClose() { clearTimeout(sdIdle); sdDetach(); const w = sdWin; sdWin = null; sdTab = null; sdCtx = null; if (w != null) chrome.windows.remove(w).catch(() => {}); try { chrome.storage.session.remove('sdWin'); } catch (_) {} }
+// 1.5.3: the Studio window used to stay open forever: the 5-minute idle timer died when Chrome put the service worker to sleep.
+// Now it closes ~10 s after the last queued step, and a window left over from a sleeping worker is closed when the worker wakes.
+let sdQueued = 0;
+(async () => { try { const { sdWin: old } = await chrome.storage.session.get('sdWin'); if (old != null && old !== sdWin) { await chrome.windows.remove(old).catch(() => {}); chrome.storage.session.remove('sdWin'); } } catch (_) {} })();
+// remembered Google account slot (authuser) per channel, so Studio opens on the right account at once instead of trying 0..4
+async function sdAuGet(ch) { try { const { sdAu } = await chrome.storage.local.get('sdAu'); return sdAu && Object.prototype.hasOwnProperty.call(sdAu, ch) ? sdAu[ch] : undefined; } catch (_) { return undefined; } }
+async function sdAuSet(ch, au) { try { const { sdAu } = await chrome.storage.local.get('sdAu'); await chrome.storage.local.set({ sdAu: { ...(sdAu || {}), [ch]: au } }); } catch (_) {} }
+let sdCtx = null; // last opened channel { channelId, au, cfg, at } so back-to-back steps skip re-opening it
+let sdPrevWin = null;
+async function sdFocus() { try { const lf = await chrome.windows.getLastFocused(); if (lf && lf.id !== sdWin) sdPrevWin = lf.id; } catch (_) {} if (sdWin != null) await chrome.windows.update(sdWin, { focused: true, state: 'normal' }).catch(() => {}); }
+async function sdBlur() { sdDetach(); if (sdWin != null) await chrome.windows.update(sdWin, { state: 'minimized' }).catch(() => {}); if (sdPrevWin != null) chrome.windows.update(sdPrevWin, { focused: true }).catch(() => {}); }
+// trusted clicks (chrome.debugger): Studio ignores some synthetic clicks; the page asks via a tiny relay in the isolated world
+const sdDbg = new Set();
+function sdDetach() { for (const id of sdDbg) chrome.debugger.detach({ tabId: id }).catch(() => {}); sdDbg.clear(); }
+if (chrome.debugger) chrome.debugger.onDetach.addListener((src) => { if (src && src.tabId != null) sdDbg.delete(src.tabId); });
+async function sdTrustedClick(tabId, x, y) {
+  const t = { tabId };
+  if (!sdDbg.has(tabId)) { await chrome.debugger.attach(t, '1.3'); sdDbg.add(tabId); }
+  const m = (type, extra) => chrome.debugger.sendCommand(t, 'Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1, ...(extra || {}) });
+  await m('mouseMoved', { button: 'none', clickCount: 0 }); await m('mousePressed'); await m('mouseReleased');
+}
+// 1.5.3: trusted typing (Studio's chip fields such as Artists / Genres ignore synthetic key events, so no chip was created)
+async function sdTrustedType(tabId, text, enter) {
+  const t = { tabId };
+  if (!sdDbg.has(tabId)) { await chrome.debugger.attach(t, '1.3'); sdDbg.add(tabId); }
+  if (text) await chrome.debugger.sendCommand(t, 'Input.insertText', { text: String(text) });
+  if (enter) {
+    const k = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+    await chrome.debugger.sendCommand(t, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', ...k });
+    await chrome.debugger.sendCommand(t, 'Input.dispatchKeyEvent', { type: 'char', text: '\r', ...k });
+    await chrome.debugger.sendCommand(t, 'Input.dispatchKeyEvent', { type: 'keyUp', ...k });
+  }
+}
+chrome.runtime.onMessage.addListener((m, sender, reply) => {
+  if (!m || !(m.dpTc || m.dpTt) || !sender.tab || sender.tab.id !== sdTab) return;
+  const job = m.dpTt ? sdTrustedType(sender.tab.id, m.text || '', !!m.enter) : sdTrustedClick(sender.tab.id, Number(m.x) || 0, Number(m.y) || 0);
+  job.then(() => reply({ ok: true }), (e) => reply({ ok: false, error: String((e && e.message) || e) }));
+  return true;
+});
+function sdRelay() {
+  if (window.__dpRelay) return; window.__dpRelay = 1;
+  window.addEventListener('message', (e) => {
+    const d = e.data; if (!d || !(d.dpTc || d.dpTt) || e.source !== window) return;
+    chrome.runtime.sendMessage(d.dpTt ? { dpTt: 1, text: d.text, enter: d.enter } : { dpTc: 1, x: d.x, y: d.y }, (r) => { void chrome.runtime.lastError; window.postMessage({ dpTcDone: d.id, ok: !!(r && r.ok) }, '*'); });
+  });
+}
+async function sdRun(tabId, func, args) {
+  await chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: sdRelay }).catch(() => {});
+  return main(tabId, func, args);
+}
 chrome.windows.onRemoved.addListener((id) => { if (id === sdWin) { sdWin = null; sdTab = null; } });
-async function sdNav(tabId, url) { const w = waitLoaded(tabId, 45000); await chrome.tabs.update(tabId, { url }); await w; await sleep(2500); return (await chrome.tabs.get(tabId)).url; }
+async function sdNav(tabId, url) { const w = waitLoaded(tabId, 45000); await chrome.tabs.update(tabId, { url }); await w; await sleep(600); return (await chrome.tabs.get(tabId)).url; }
 const isLoginUrl = (u) => /^https:\/\/accounts\.google\.com\//.test(u || '');
 
 // one Studio job at a time (they share one tab)
 function studioRun(msg) {
+  sdQueued += 1; clearTimeout(sdIdle);
   const p = sdChain.then(() => studioRun0(msg));
-  sdChain = p.catch(() => {});
+  sdChain = p.catch(() => {}).then(() => { sdQueued -= 1; if (sdQueued <= 0) { sdQueued = 0; clearTimeout(sdIdle); sdIdle = setTimeout(sdClose, 10000); } });
   return p;
 }
 async function studioRun0(msg) {
@@ -27,11 +82,15 @@ async function studioRun0(msg) {
   const channelId = String(msg.channelId || ''); const videoId = String(msg.videoId || ''); const config = msg.config || {};
   if (!/^UC[\w-]{22}$/.test(channelId)) return { ok: false, error: 'Invalid channel ID.', step: 'input' };
   if (op !== 'studio-community' && !/^[\w-]{11}$/.test(videoId)) return { ok: false, error: 'Invalid video ID.', step: 'input' };
-  clearTimeout(sdIdle); sdIdle = setTimeout(sdClose, 5 * 60 * 1000);
+  clearTimeout(sdIdle);
   const tabId = await sdTabId();
+  await sdFocus();
+  try { return await studioRun1(op, channelId, videoId, config, tabId); } finally { if (sdQueued <= 1) sdBlur(); }
+}
+async function studioRun1(op, channelId, videoId, config, tabId) {
   // 1. open Studio on this channel (tries the signed-in Google accounts in this Chrome: authuser 0..4)
-  const ctx = await sdOpenChannel(tabId, channelId);
-  if (!ctx.ok) return ctx;
+  let ctx = sdCtx && sdCtx.channelId === channelId && Date.now() - sdCtx.at < 10 * 60 * 1000 && op !== 'studio-check' ? sdCtx : null;
+  if (!ctx) { ctx = await sdOpenChannel(tabId, channelId); if (!ctx.ok) { sdCtx = null; return ctx; } sdCtx = { ...ctx, channelId, at: Date.now() }; }
   if (op === 'studio-check') return { ok: true, del: ctx.cfg.del || '', authuser: ctx.au };
   if (op === 'studio-community') return sdCommunity(tabId, channelId, ctx, config);
   // 2. open the video's details page in that channel context
@@ -39,19 +98,36 @@ async function studioRun0(msg) {
   const href = await sdNav(tabId, url);
   if (isLoginUrl(href)) return { ok: false, error: 'YouTube Studio asked for a sign-in. Sign in to YouTube in this Chrome with the account that owns the channel.', step: 'open video' };
   const kind = { 'studio-endscreen': 'endscreen', 'studio-cards': 'cards', 'studio-rights': 'rights', 'studio-rights-read': 'rights-read', 'studio-monetize': 'monetize' }[op];
-  const r = await main(tabId, studioUi, [kind, config, videoId]);
+  const r = await sdRun(tabId, studioUi, [kind, config, videoId]);
+  if (op === 'studio-rights' && r && r.ok) {
+    // 1.5.3: never report "Done" on trust. Reload the video and read Rights management back; Studio silently refuses a Save
+    // when a required field (Artists) is empty, and the old version still answered ok.
+    await sleep(2000);
+    const h2 = await sdNav(tabId, url);
+    if (isLoginUrl(h2)) return { ok: false, error: 'YouTube Studio asked for a sign-in while checking the saved Rights management.', step: 'rights verify', retry: true };
+    const back = await sdRun(tabId, studioUi, ['rights-read', {}, videoId]).catch(() => null);
+    const got = (back && back.ok && back.rights) || null;
+    const want = (config.artists || []).map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+    const have = got ? (got.artists || []).map((x) => String(x).trim().toLowerCase()) : [];
+    const missing = want.filter((a) => !have.some((h) => h === a || h.startsWith(a) || a.startsWith(h)));
+    if (!got || !have.length || missing.length) return { ok: false, error: 'Studio did not keep Rights management after Save' + (missing.length ? ` (Artists missing on reload: ${missing.join(', ')})` : ' (nothing saved on reload)') + '.', step: 'rights verify', retry: true };
+    return { ok: true, verified: true, rights: got };
+  }
   return r || { ok: false, error: 'No result from the Studio page.', step: 'run', retry: true };
 }
 async function sdOpenChannel(tabId, channelId) {
   let last = '';
-  for (const au of [null, 0, 1, 2, 3, 4]) {
+  const known = await sdAuGet(channelId);
+  const order = known === undefined ? [null, 0, 1, 2, 3, 4] : [known, ...[null, 0, 1, 2, 3, 4].filter((x) => x !== known)];
+  for (const au of order) {
     const href = await sdNav(tabId, `https://studio.youtube.com/channel/${channelId}` + (au == null ? '' : `?authuser=${au}`)).catch(() => '');
     last = href;
     if (isLoginUrl(href)) { if (au == null) return { ok: false, error: 'Chrome is not signed in to YouTube. Sign in to YouTube in this Chrome, then retry.', step: 'sign-in' }; continue; }
     let cfg = null;
-    for (let k = 0; k < 15 && !(cfg && cfg.key); k++) { cfg = await main(tabId, pageCfg).catch(() => null); if (!(cfg && cfg.key)) await sleep(800); }
+    for (let k = 0; k < 20 && !(cfg && cfg.key); k++) { cfg = await main(tabId, pageCfg).catch(() => null); if (!(cfg && cfg.key)) await sleep(400); }
     if (!cfg || !cfg.key) continue;
     if (cfg.ch && cfg.ch !== channelId) continue;
+    sdAuSet(channelId, au);
     return { ok: true, au, cfg };
   }
   return { ok: false, error: 'This channel could not be opened in YouTube Studio in this Chrome. Sign in with the Google account that owns or manages it.' + (last ? ` [${String(last).slice(0, 80)}]` : ''), step: 'open channel' };
@@ -67,7 +143,7 @@ async function sdCommunity(tabId, channelId, ctx, config) {
   if (!/^https:\/\/www\.youtube\.com\/(channel\/|@)/.test(href)) href = await sdNav(tabId, 'https://www.youtube.com' + next).catch(() => '');
   if (isLoginUrl(href)) return { ok: false, error: 'youtube.com asked for a sign-in in this Chrome.', step: 'sign-in' };
   await sleep(1500);
-  const r = await main(tabId, communityUi, [config, channelId]);
+  const r = await sdRun(tabId, communityUi, [config, channelId]);
   return r || { ok: false, error: 'No result from the YouTube page.', step: 'run', retry: true };
 }
 
@@ -99,9 +175,23 @@ async function studioUi(kind, cfg, videoId) {
   const fail = (step, error, extra) => ({ ok: false, step, error, ...(extra || {}) });
   // deep elementFromPoint (through shadow roots) + click at an element's centre: Studio's template tiles react to the thumbnail, not the label
   const deepAt = (x, y) => { let el = document.elementFromPoint(x, y); while (el && el.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(x, y); if (!inner || inner === el) break; el = inner; } return el; };
-  async function clickAt(el) {
+  // a real (trusted) mouse click at a point, through the extension; false when the relay is not there
+  const trustedAt = (x, y) => new Promise((res) => {
+    const id = 'tc' + Math.random().toString(36).slice(2); let done = false;
+    const on = (e) => { if (e.source === window && e.data && e.data.dpTcDone === id) { done = true; window.removeEventListener('message', on); res(!!e.data.ok); } };
+    window.addEventListener('message', on); window.postMessage({ dpTc: 1, id, x: Math.round(x), y: Math.round(y) }, '*');
+    setTimeout(() => { if (!done) { window.removeEventListener('message', on); res(false); } }, 5000);
+  });
+  const trustedType = (text, enter) => new Promise((res) => {
+    const id = 'tt' + Math.random().toString(36).slice(2); let done = false;
+    const on = (e) => { if (e.source === window && e.data && e.data.dpTcDone === id) { done = true; window.removeEventListener('message', on); res(!!e.data.ok); } };
+    window.addEventListener('message', on); window.postMessage({ dpTt: 1, id, text: String(text || ''), enter: !!enter }, '*');
+    setTimeout(() => { if (!done) { window.removeEventListener('message', on); res(false); } }, 5000);
+  });
+  async function clickAt(el, px, py) {
     el.scrollIntoView({ block: 'center' }); await sleep(300);
-    const r = el.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    const r = el.getBoundingClientRect(); const x = px != null ? px : r.left + r.width / 2, y = py != null ? py : r.top + r.height / 2;
+    if (await trustedAt(x, y)) return;
     const t = deepAt(x, y) || el;
     for (const ty of ['pointerover', 'mouseover', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) t.dispatchEvent(new MouseEvent(ty, { bubbles: true, composed: true, cancelable: true, clientX: x, clientY: y, view: window }));
   }
@@ -110,8 +200,9 @@ async function studioUi(kind, cfg, videoId) {
     let tile = label; for (let i = 0; i < 6 && tile.parentElement; i++) { const h = tile.getBoundingClientRect().height; if (h > 80) break; tile = tile.parentElement || (tile.getRootNode() && tile.getRootNode().host) || tile; }
     const lr = label.getBoundingClientRect(); const tr = tile.getBoundingClientRect();
     if (alt) { // click the picture area just above the label
-      const x = lr.left + lr.width / 2, y = Math.max(tr.top + 10, lr.top - 60);
-      const t = deepAt(x, y) || tile; for (const ty of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) t.dispatchEvent(new MouseEvent(ty, { bubbles: true, composed: true, cancelable: true, clientX: x, clientY: y, view: window }));
+      tile.scrollIntoView({ block: 'center' }); await sleep(300);
+      const l2 = label.getBoundingClientRect(); const t2 = tile.getBoundingClientRect();
+      await clickAt(tile, l2.left + l2.width / 2, Math.max(t2.top + 10, l2.top - 60));
       return;
     }
     const c = tile.matches && tile.matches(CLICKABLE) ? tile : (all(tile).find((x) => x.matches && x.matches(CLICKABLE + ', [tabindex]') && vis(x)) || tile);
@@ -153,7 +244,7 @@ async function studioUi(kind, cfg, videoId) {
     if (/don.t have permission|no access|not found/i.test(t)) return fail('open video', 'This video does not belong to the channel open in Studio.');
     return fail('open video', 'The video details page did not load.', { retry: true });
   }
-  await sleep(1500);
+  await sleep(700);
 
   if (kind === 'endscreen') {
     const open = await waitFor(() => findBtn(/end ?screen/i, document, { allowDisabled: true }) || all().find((el) => /endscreen/i.test(el.id || '') && vis(el)), 12000);
@@ -225,22 +316,36 @@ async function studioUi(kind, cfg, videoId) {
     const navM = all().find((el) => el.tagName === 'A' && /\/monetization/i.test(el.getAttribute('href') || '')) || findBtn(/^(monetization|earn)$/i, document, { allowDisabled: true });
     if (!navM) return fail('monetization tab', 'The Monetization tab was not found for this video (channel not in the YouTube Partner Program, or not allowed for this account).');
     if (disabled(navM)) return { ok: false, processing: true, error: 'Monetization is not available yet (video processing).' };
-    click(navM); await sleep(3000);
+    await clickAt(navM); await sleep(2500);
     const body = () => document.body.innerText || '';
     if (/still processing|processing (is )?not (yet )?complete|available after processing/i.test(body()) && !findBtn(/^(on|off)$/i, document)) return { ok: false, processing: true, error: 'Video still processing.' };
     const result = { monetization: '', suitability: '' };
     if (cfg.monetize !== false) {
-      // the Monetization On/Off dropdown (shows "Off" while ads are off)
-      const trig = await waitFor(() => all().find((el) => vis(el) && /dropdown-trigger|ytcp-dropdown-trigger|ytcp-text-dropdown-trigger|ytcp-icon-dropdown/i.test(el.tagName) && /^(off|on)\b/i.test((el.innerText || '').trim())) || findBtn(/^off$/i, document), 15000);
-      if (!trig) return fail('monetization', 'The Monetization On/Off control was not found.');
-      if (/^off\b/i.test((trig.innerText || txt(trig)).trim())) {
-        click(trig); await sleep(1000);
-        const on = await waitFor(() => findBtn(/^on$/i, topDialog() || document) || all().find((el) => vis(el) && /^(tp-yt-paper-radio-button|tp-yt-paper-item)$/i.test(el.tagName) && /^on\b/i.test((el.innerText || '').trim())), 6000);
-        if (!on) return fail('monetization', 'The "On" option was not found.');
-        click(on); await sleep(800);
-        const apply = findBtn(/^(apply|done)$/i, topDialog() || document); if (apply) { click(apply); await sleep(1200); }
+      // the Monetization On/Off dropdown (shows "Off" while ads are off). 1.5.2: several layouts + trusted clicks + a page snippet on failure
+      const near = () => { const t = body(); const i = t.search(/monetization/i); return (i < 0 ? t.slice(0, 220) : t.slice(Math.max(0, i - 20), i + 220)).replace(/\s+/g, ' ').trim(); };
+      const leafs = (re, root) => all(root).filter((el) => vis(el) && !el.children.length && re.test((el.textContent || '').trim()));
+      const findTrig = () => {
+        const t1 = all().find((el) => vis(el) && /dropdown-trigger|ytcp-dropdown-trigger|ytcp-text-dropdown-trigger|ytcp-icon-dropdown|ytcp-select/i.test(el.tagName) && /^(on|off)\b/i.test((el.innerText || '').trim()));
+        if (t1) return t1;
+        const t2 = all().find((el) => vis(el) && (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-haspopup')) && /\b(on|off)\b/i.test(txt(el)) && txt(el).length < 40);
+        if (t2) return t2;
+        const lf = leafs(/^(on|off)$/i).find((el) => /monetiz/i.test(txt(el.closest('ytcp-video-monetization, ytcp-video-monetization-edit-dialog, ytcp-form-input-container, section') || el.parentElement || el)));
+        return lf ? (lf.closest(CLICKABLE + ', [role=combobox], [aria-haspopup], ytcp-dropdown-trigger') || lf) : null;
+      };
+      const trig = await waitFor(findTrig, 20000);
+      if (!trig) {
+        if (/monetiz(ation|ing)\W{0,3}(is )?on\b|ads are (turned )?on|monetization status\W+on/i.test(body())) result.monetization = 'On (already)';
+        else return fail('monetization', 'The Monetization On/Off control was not found. Studio shows: "' + near().slice(0, 200) + '"', { retry: true });
+      } else if (/^off\b/i.test((trig.innerText || txt(trig)).trim()) || (!/^on\b/i.test((trig.innerText || '').trim()) && /\boff\b/i.test(txt(trig)))) {
+        await clickAt(trig); await sleep(1200);
+        const on = await waitFor(() => all().find((el) => vis(el) && /^(tp-yt-paper-radio-button|tp-yt-paper-item|ytcp-ve|ytcp-text-menu-item)$/i.test(el.tagName) && /^on\b/i.test((el.innerText || '').trim()))
+          || all().find((el) => vis(el) && (el.getAttribute('role') === 'radio' || el.getAttribute('role') === 'option' || el.getAttribute('role') === 'menuitem') && /^on\b/i.test((el.innerText || txt(el)).trim()))
+          || findBtn(/^on$/i, topDialog() || document), 8000);
+        if (!on) return fail('monetization', 'The "On" option did not appear after opening the Monetization dropdown.', { retry: true });
+        await clickAt(on); await sleep(900);
+        const apply = findBtn(/^(apply|done)$/i, topDialog() || document); if (apply) { await clickAt(apply); await sleep(1200); }
       }
-      result.monetization = 'On';
+      if (!result.monetization) result.monetization = 'On';
     }
     if (cfg.suitability !== false) {
       const tab = findBtn(/ad suitability/i, document);
@@ -251,14 +356,14 @@ async function studioUi(kind, cfg, videoId) {
           || all().filter((el) => vis(el) && /^none of the above$/i.test((el.innerText || '').trim())).pop();
         if (!none) return fail('ad suitability', 'The ad suitability questionnaire ("None of the above") was not found.');
         const box = none.matches('[role=checkbox], ytcp-checkbox-lit, tp-yt-paper-checkbox') ? none : (none.closest('[role=checkbox], ytcp-checkbox-lit, tp-yt-paper-checkbox, label') || none);
-        if (box.getAttribute('aria-checked') !== 'true') { click(box); await sleep(600); }
+        if (box.getAttribute('aria-checked') !== 'true') { await clickAt(box); await sleep(600); }
         const sub = await waitFor(() => findBtn(/^submit( rating)?$/i, document), 6000);
         if (sub) { click(sub); await sleep(2500); const conf = findBtn(/^(submit|confirm)$/i, topDialog() || document); if (conf && topDialog()) { click(conf); await sleep(2000); } }
       }
       result.suitability = 'None of the above';
     }
     const sv = findBtn(/^save$/i, document);
-    if (sv) { click(sv); await sleep(3500); const conf = topDialog() && findBtn(/^(save|confirm|ok)$/i, topDialog()); if (conf) { click(conf); await sleep(2500); } }
+    if (sv) { await clickAt(sv); await sleep(3500); const conf = topDialog() && findBtn(/^(save|confirm|ok)$/i, topDialog()); if (conf) { click(conf); await sleep(2500); } }
     const err = all().find((el) => vis(el) && /^ytcp-toast|tp-yt-paper-toast/i.test(el.tagName) && /(error|couldn|can't|failed)/i.test(txt(el)));
     if (err) return fail('monetization save', 'Studio: ' + txt(err).slice(0, 200), { retry: true });
     return { ok: true, result };
@@ -311,23 +416,52 @@ async function studioUi(kind, cfg, videoId) {
       const opt = await waitFor(() => findBtn(/^music video$/i, document), 4000);
       if (!opt) return fail('asset type', 'The "Music Video" asset type was not found.'); click(opt); await sleep(1200);
     }
-    const put = (re, v, label, required) => { if (!v) return null; const f = fieldBox(re); if (!f) return required ? fail(label, `The "${label}" field was not found.`) : null; setVal(f, v); return null; };
+    // 1.5.3: type into the field with real key input so Studio's form model sees the value (setVal alone only changed the DOM)
+    const typeInto = async (f, v) => {
+      if (f.tagName === 'INPUT' || f.tagName === 'TEXTAREA') setVal(f, ''); else if (f.isContentEditable) { f.focus(); document.execCommand('selectAll', false); document.execCommand('delete', false); }
+      await clickAt(f); f.focus(); await sleep(200);
+      if (!(await trustedType(v, false))) setVal(f, v);
+      await sleep(300);
+      if (valOf(f).trim() !== String(v).trim()) setVal(f, v);
+      f.dispatchEvent(new Event('change', { bubbles: true, composed: true })); f.blur && f.blur(); await sleep(200);
+    };
+    const put = async (re, v, label, required) => { if (!v) return null; const f = fieldBox(re); if (!f) return required ? fail(label, `The "${label}" field was not found.`) : null; await typeInto(f, v); return null; };
     let e;
-    if ((e = put(/^song/i, cfg.song, 'Song', true))) return e;
-    if ((e = put(/^custom id/i, cfg.customId, 'Custom ID', false))) return e;
+    if ((e = await put(/^song/i, cfg.song, 'Song', true))) return e;
+    if ((e = await put(/^custom id/i, cfg.customId, 'Custom ID', false))) return e;
     const chips = async (re, list, label) => {
       if (!list || !list.length) return null; const f = fieldBox(re); if (!f) return fail(label, `The "${label}" field was not found.`);
       const have = chipsOf(re).map((x) => x.toLowerCase());
-      for (const v of list) { if (have.includes(String(v).toLowerCase())) continue; setVal(f, v); await sleep(300); f.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })); f.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })); await sleep(500); const sug = all().find((x) => vis(x) && /^(tp-yt-paper-item|ytcp-ve)$/i.test(x.tagName) && (x.innerText || '').trim().toLowerCase() === String(v).toLowerCase()); if (sug) { click(sug); await sleep(400); } }
+      for (const v of list) {
+        const lv = String(v).trim().toLowerCase(); if (!lv || have.includes(lv)) continue;
+        const box = fieldBox(re) || f;
+        await clickAt(box); box.focus(); await sleep(200);
+        const real = await trustedType(v, false);
+        if (!real) setVal(box, v);
+        await sleep(1200); // Studio shows suggestions while typing
+        const sug = all().find((x) => vis(x) && /^(tp-yt-paper-item|ytcp-ve|ytcp-text-menu-item|li)$/i.test(x.tagName) && (x.getAttribute('role') === 'option' || /paper-item|menu-item/i.test(x.tagName)) && (x.innerText || '').trim().toLowerCase().split('\n')[0].trim() === lv);
+        if (sug) { await clickAt(sug); await sleep(600); }
+        else if (real) { await trustedType('', true); await sleep(700); }
+        else { box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, composed: true })); await sleep(700); }
+        const now = chipsOf(re).map((x) => x.toLowerCase());
+        if (!now.some((h) => h === lv || h.startsWith(lv))) return fail(label, `"${v}" could not be added to ${label} in Studio (no chip appeared). Add it once by hand in Studio to check the name, then Retry.`);
+      }
       return null;
     };
     if ((e = await chips(/^artists?/i, cfg.artists, 'Artists'))) return e;
-    if ((e = put(/^record label/i, cfg.label, 'Record label', false))) return e;
+    if ((e = await put(/^record label/i, cfg.label, 'Record label', false))) return e;
     if ((e = await chips(/^genres?/i, cfg.genres, 'Genres'))) return e;
-    put(/^grid/i, cfg.grid, 'GRID'); put(/^isrc/i, cfg.isrc, 'ISRC'); put(/^upc/i, cfg.upc, 'UPC'); put(/^release date/i, cfg.releaseDate, 'Release date');
-    const er = all(sec).find((x) => vis(x) && /error/i.test(x.className || '') && (x.innerText || '').trim().length > 3);
-    if (er) return fail('rights fields', 'Studio: ' + (er.innerText || '').trim().slice(0, 200));
+    await put(/^grid/i, cfg.grid, 'GRID'); await put(/^isrc/i, cfg.isrc, 'ISRC'); await put(/^upc/i, cfg.upc, 'UPC'); await put(/^release date/i, cfg.releaseDate, 'Release date');
+    const inlineErr = () => all(sec === document ? document : sec).find((x) => vis(x) && ((/error/i.test(String(x.className || '')) && (x.innerText || '').trim().length > 3) || (x.getAttribute && x.getAttribute('aria-invalid') === 'true') || /^(required|this field is required|.*is required\.?)$/i.test((x.innerText || '').trim())));
+    let er = inlineErr();
+    if (er) return fail('rights fields', 'Studio: ' + ((er.innerText || er.getAttribute('aria-label') || 'a field is invalid').trim().slice(0, 200)));
+    if (cfg.artists && cfg.artists.length && !chipsOf(/^artists?/i).length) return fail('Artists', 'Artists are still empty in Studio, so Save would be refused.');
     const se = await save('rights save'); if (se) return se;
+    await sleep(1500);
+    er = inlineErr();
+    if (er) return fail('rights save', 'Studio refused the Save: ' + ((er.innerText || 'a required field is empty').trim().slice(0, 200)));
+    const still = findBtn(/^save$/i, document);
+    if (still) return fail('rights save', 'Studio still shows unsaved changes after Save (a required field is empty or invalid).', { retry: true });
     return { ok: true };
   }
   return fail('input', 'Unknown Studio step ' + kind);
