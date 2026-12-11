@@ -6,7 +6,7 @@ https://rohitsharmadigital9966-hub.github.io/dualpost-web/
 - Runs entirely in the browser: Google sign-in (Google Identity Services), YouTube Data API v3 uploads (resumable, 8 MB chunks), drafts, groups, favourites, templates, bulk upload, "one video per channel".
 - Data stays in this browser (localStorage / IndexedDB). Keep the tab open while uploading.
 - Facebook and Live are desktop-app only in this test.
-- Copyright: claims are kept in this browser. "Refresh claims" needs the DualPost Studio Helper Chrome extension v1.3.0+ (ST Digital requests need v1.4.0; Studio steps below need v1.5.0) (`dualpost-helper-extension.zip`, Load unpacked); the page talks to it directly via `externally_connectable` (no local server). Manual add / Paste / Released work without it.
+- Copyright: claims are kept in this browser. "Refresh claims" needs the DualPost Studio Helper Chrome extension v1.3.0+ (ST Digital requests need v1.4.0; Studio steps below need v1.5.2) (`dualpost-helper-extension.zip`, Load unpacked); the page talks to it directly via `externally_connectable` (no local server). Manual add / Paste / Released work without it.
 - `config.js` holds the public Google OAuth Web client ID (public by design, not a secret).
 - 1.6.5-web: Channel Art (set one YouTube banner on many channels: 16:9 check, Fit to 2560x1440, safe-area preview; channelBanners.insert + brandingSettings check).
 - 1.6.5-web: Copyright > Email account: connect Gmail (separate Google sign-in, gmail.send scope) and send claim-removal emails from the page; sent emails are logged on each claim. "Open in Gmail" stays as fallback. Needs the Gmail API enabled in the Google Cloud project.
@@ -27,7 +27,7 @@ New in New Upload, Bulk Upload (common default in "Common settings for all video
 - Video language (defaultLanguage / defaultAudioLanguage).
 
 Limits:
-- Rights management, Monetization, Ad suitability, end screens, cards and community posts have **no public API**. They run through the **DualPost Studio Helper extension 1.5.0** (`dualpost-helper-extension.zip`: remove the old one, Load unpacked again), which drives YouTube Studio / youtube.com in a minimized tab of **your own Chrome, where YouTube must be signed in** with the account that owns or manages the channel. The page shows "Update the Helper extension to 1.5.0" when an older one is installed.
+- Rights management, Monetization, Ad suitability, end screens, cards and community posts have **no public API**. They run through the **DualPost Studio Helper extension 1.5.2** (`dualpost-helper-extension.zip`: remove the old one, Load unpacked again), which drives YouTube Studio / youtube.com in a separate window of **your own Chrome, where YouTube must be signed in** with the account that owns or manages the channel. The page shows "Update the Helper extension to 1.5.2" when an older one is installed.
 - Steps run after YouTube has processed the video (first try after ~3 minutes, then every 5 minutes for up to 3 hours while Studio says "processing"). **Keep the DualPost tab open**; pending steps continue when the page is opened again.
 - These steps use Studio's page UI (labels, buttons, thumbnails), so a Studio redesign can break a step; the History shows the step that failed. They were tested against a simulated extension only, not against live Studio.
 - Rights management needs a CMS-linked channel; Monetization needs a YPP channel; community posts need an eligible channel (the error is shown if the post box is missing). Posting for a brand channel switches youtube.com in that Chrome to that channel.

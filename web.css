@@ -101,3 +101,10 @@
 .x7-tags .x-chip:hover { background: #2c2350; border-color: #7c5cff; color: #fff; }
 .x7-tags .x-chip.on, .x7-tags .x-chip[aria-pressed="true"], .x7-tags .x-chip:disabled { background: #2a1f55; border-color: #7c5cff; color: #c4b5ff; opacity: 1; }
 .x7-tags .x-chip.x-chip--ok { background: #0f2a20; border-color: #2e9e62; color: #39d98a; }
+/* 1.7.1: Dashboard Studio status per video */
+.x7-ministeps { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; align-items: center; }
+.x7-ministeps .x-chip { font-size: 11px; padding: 2px 8px; }
+.x7-mini { font-size: 11px; padding: 2px 7px; border-radius: 999px; border: 1px solid #33364a; color: #b9bdd6; background: #1a1c27; white-space: nowrap; }
+.x7-mini--ok { color: #39d98a; border-color: #1a4d38; }
+.x7-mini--bad { color: #ff8085; border-color: #5a2427; }
+.x7-mini--warn { color: #ffb470; border-color: #5a3418; }

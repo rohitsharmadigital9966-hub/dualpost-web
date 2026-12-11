@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '1.7.0-web';
+  const VERSION = '1.7.1-web';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -1081,7 +1081,7 @@
   // ---------- 1.7.0-web: YouTube Studio steps (end screen, cards, community post) through the Helper extension 1.5.0 ----------
   // There is no public API for these. Each step is stored on the job (job.studio[]) and runs after the upload, in the user's own
   // signed-in Chrome, via the extension. "Still processing" -> retried every 5 minutes (up to 3 hours). Keep this tab open.
-  const STUDIO_EXT_MIN = '1.5.0';
+  const STUDIO_EXT_MIN = '1.5.2';
   const STUDIO_LABEL = { rights: 'Rights management', monetize: 'Monetization', endscreen: 'End screen', cards: 'Cards', community: 'Community post' };
   // existing videos ("Fix Ads off"): job-like entries { id, title, yt: { channelId, videoId }, studio: [] } run by the same queue
   const fixes = { list: ls.get('studioFix', []) };
@@ -1095,11 +1095,11 @@
     for (const s of job.studio) {
       if (s.status !== 'pending' || s.nextAt) continue;
       if (s.type === 'community') s.nextAt = new Date(job.publishAt && new Date(job.publishAt).getTime() > base ? new Date(job.publishAt).getTime() + 2 * 60 * 1000 : base + 60 * 1000).toISOString();
-      else s.nextAt = new Date(base + 3 * 60 * 1000).toISOString(); // give YouTube a few minutes to process
+      else s.nextAt = new Date(base + 90 * 1000).toISOString(); // 1.7.1: first try 90 s after upload
     }
     saveJobs(); studioKick(5000);
   }
-  function studioKick(ms) { clearTimeout(studioTimer); studioTimer = setTimeout(() => studioTick().catch((e) => console.warn(e)), ms == null ? 60000 : ms); }
+  function studioKick(ms) { clearTimeout(studioTimer); studioTimer = setTimeout(() => studioTick().catch((e) => console.warn(e)), ms == null ? 30000 : ms); }
   function studioSaved(job) { if (job.fix) { saveFixes(); emit('studiofix:update', fixes.list); } else { saveJobs(); emit('job:update', job); } }
   const findStudioOwner = (id) => getJob(id) || fixes.list.find((f) => f.id === id);
   function studioPending() {
@@ -1118,7 +1118,7 @@
       try { const v = await extSend({ op: 'hello' }, 4000); st = { ok: true, version: (v && v.version) || '' }; } catch (e) { st = { ok: false, error: e.message }; }
       for (const [job, s] of todo) {
         if (!st.ok || verLt(st.version, STUDIO_EXT_MIN)) {
-          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.5.0 in this Chrome (Copyright > Chrome extension setup).';
+          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.5.2 in this Chrome (Copyright > Chrome extension setup).';
           s.nextAt = new Date(Date.now() + 5 * 60 * 1000).toISOString(); s.attempts += 1;
           if (s.attempts > 288) { s.status = 'failed'; }
           continue;
@@ -1165,9 +1165,9 @@
     try { r = await extSend(stepMessage(job, s), 240000); }
     catch (e) { r = { ok: false, error: e.message }; }
     if (r && r.ok) { Object.assign(s, { status: 'done', error: null, doneAt: nowIso(), note: r.note || null, result: r.result || null }); return; }
-    if (r && r.processing && s.attempts < 36) { Object.assign(s, { error: 'YouTube is still processing the video. Retrying in 5 minutes.', nextAt: new Date(Date.now() + 5 * 60 * 1000).toISOString() }); return; }
+    if (r && r.processing && s.attempts < 90) { Object.assign(s, { error: 'YouTube is still processing the video. Retrying in 2 minutes.', nextAt: new Date(Date.now() + 2 * 60 * 1000).toISOString() }); return; }
     const msg = (r && (r.error || (r.processing && 'Video was still processing after 3 hours.'))) || 'Unknown error';
-    if (r && r.retry && s.attempts < 4) { Object.assign(s, { error: msg + ' (will retry)', nextAt: new Date(Date.now() + 10 * 60 * 1000).toISOString() }); return; }
+    if (r && r.retry && s.attempts < 4) { Object.assign(s, { error: msg + ' (will retry)', nextAt: new Date(Date.now() + 5 * 60 * 1000).toISOString() }); return; }
     Object.assign(s, { status: 'failed', error: String(msg).slice(0, 400) + (r && r.step ? ` [step: ${r.step}]` : '') });
   }
   function studioAdd(jobId, steps) {
