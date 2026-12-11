@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DualPost Studio Helper",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "author": "Rohit Sharma",
   "description": "Lets DualPost Studio (desktop app or web version) read copyright claims from YouTube Studio, send ST Digital claim-release requests, and (1.5.0) set end screens, cards and community posts using your own Chrome logins. Talks only to the DualPost app on 127.0.0.1 and the DualPost web page.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvwFIFNkyMR2OsHXEPN8QTBUdLUwe4BnqmMorhAYXMd2W6fFKgfUEF34qmJ7UO4AeRDduyr3PLSVLcybA6gjNHnT15Dyb+xEGuvgOOpBhHVEjKgY0Z4+genMZOomDBbMu4hCvQ8Xw4Fm3ZBMTtCvWczNhmtR9AAH+FM7JIz6cGgtNayu/7M/k5/VIsSX685WdQNBDLOo6dk0ghrQi4CB1uheW8VzfvyxcgQxYZyQygz+f2gN6jlCl9aB76R2ELi1juiUihgyky/5S4EJv7TnPBMZKfkWkmWjvUWCpZPOZpOd1vN49hEGx8sg2AFPOlhYKp4JAB5Py8gS5EO/PVbtC/QIDAQAB",

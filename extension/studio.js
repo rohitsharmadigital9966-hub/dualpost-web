@@ -51,8 +51,8 @@ async function sdTrustedType(tabId, text, enter) {
   if (text) await chrome.debugger.sendCommand(t, 'Input.insertText', { text: String(text) });
   if (enter) {
     const k = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
-    await chrome.debugger.sendCommand(t, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', ...k });
-    await chrome.debugger.sendCommand(t, 'Input.dispatchKeyEvent', { type: 'char', text: '\r', ...k });
+    // 1.7.2: a real keyboard Enter = keyDown carrying text "\r" (keydown + keypress), then keyUp
+    await chrome.debugger.sendCommand(t, 'Input.dispatchKeyEvent', { type: 'keyDown', text: '\r', unmodifiedText: '\r', ...k });
     await chrome.debugger.sendCommand(t, 'Input.dispatchKeyEvent', { type: 'keyUp', ...k });
   }
 }
@@ -710,7 +710,13 @@ async function studioUi(kind, cfg, videoId) {
           await waitFor(hasChip, 3000, 250);
           return true;
         };
-        await confirmPop();
+        if (!(await confirmPop()) && !hasChip()) {
+          // 1.7.2: Enter on the element that really has focus (deep through shadow roots), keydown + keypress + keyup
+          let ae = document.activeElement; while (ae && ae.shadowRoot && ae.shadowRoot.activeElement) ae = ae.shadowRoot.activeElement;
+          const tgt = ae && ae !== document.body ? ae : box;
+          for (const ty of ['keydown', 'keypress', 'keyup']) tgt.dispatchEvent(new KeyboardEvent(ty, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, charCode: ty === 'keypress' ? 13 : 0, bubbles: true, composed: true, cancelable: true }));
+          await sleep(800); await confirmPop();
+        }
         // Studio: "Press enter after each name". If the name is still sitting in the box, press Enter again (focus may have moved)
         for (let k = 0; k < 2 && !hasChip(); k++) {
           const b2 = fieldBox(re) || box;
