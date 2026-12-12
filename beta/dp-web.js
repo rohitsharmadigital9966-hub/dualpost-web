@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '1.9.6-beta';
+  const VERSION = '1.9.7-beta';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -202,7 +202,9 @@
     });
   }
   // ---------- Permanent login (1.9.5): auth code + refresh token via the user's own token server (Google Apps Script) ----------
-  const tokenServer = () => String((store.settings.dev && store.settings.dev.tokenServer) || CFG.tokenServer || '').trim();
+  // 1.9.7: if the login server can't be reached from this browser, fall back to the normal Google login for this session
+  let tsDown = false; try { tsDown = sessionStorage.getItem('dp.tsDown') === '1'; } catch (_) {}
+  const tokenServer = () => tsDown ? '' : String((store.settings.dev && store.settings.dev.tokenServer) || CFG.tokenServer || '').trim();
   function requestCode({ hint, pick }) {
     return new Promise((resolve, reject) => {
       const cid = clientId();
@@ -238,6 +240,7 @@
       try { r = await fetch(u, { method: 'POST', body: JSON.stringify(body), redirect: 'follow', credentials: 'omit', cache: 'no-store' }); lastErr = null; break; }
       catch (e) { lastErr = e; }
     }
+    if (lastErr) { tsDown = true; try { sessionStorage.setItem('dp.tsDown', '1'); } catch (_) {} throw AppError('Permanent login server is blocked in this browser, so DualPost switched to normal Google login. Click Connect / Reconnect once more.', 'TS_DOWN', 'reconnect'); }
     if (lastErr) throw AppError('Could not reach the login server (' + (lastErr && lastErr.message || 'network') + '). URL used: ' + urls.join(' , ') + '. If an ad-blocker or privacy extension is on, allow script.google.com and script.googleusercontent.com.', 'NETWORK', 'retry', { retryable: true });
     try { j = await r.json(); } catch (_) {}
     if (!j) throw AppError('The login server gave an invalid answer (HTTP ' + r.status + '). Check the Token server URL and that the script is deployed for "Anyone".', 'TS_BAD');
@@ -303,7 +306,7 @@
     const p = (async () => {
       if (a.rt && tokenServer()) {
         try { return await refreshSilent(a); }
-        catch (e) { if (e.code === 'NETWORK') throw e; if (e.code === 'AUTH') { const acc = store.accounts.find((x) => x.id === a.id); if (acc) { acc.rt = ''; saveAccounts(); } } return await askReconnect(a, e); }
+        catch (e) { if (e.code === 'TS_DOWN') return await askReconnect(a, e); if (e.code === 'NETWORK') throw e; if (e.code === 'AUTH') { const acc = store.accounts.find((x) => x.id === a.id); if (acc) { acc.rt = ''; saveAccounts(); } } return await askReconnect(a, e); }
       }
       await loadGis();
       if (tokenServer()) return await askReconnect(a, AppError('Permanent login not set for this channel yet.', 'AUTH'));
