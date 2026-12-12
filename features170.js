@@ -402,12 +402,21 @@
       apply(d);
       ctx.redraw();
       // rights management of that video: from this app's saved uploads, or read from Studio via the Helper extension
-      dp().call('studio:readRights', ch, d.id).then((rr) => {
-        if (!rr || !rr.rights) return;
+      const gotRights = (rr) => {
+        if (!rr || !rr.rights) return false;
         const src = rr.rights;
         // Song follows the new title and Custom ID the new video's ID; ISRC / UPC / GRID / release date identify one recording, so they are not copied
         x.rights = { ...newRights(), ownership: src.ownership || 'global', territories: src.territories || '', assetType: src.assetType || 'music_video', artists: [...(src.artists || [])], label: src.label || '', genres: [...(src.genres || [])], toDesc: false };
         ctx.redraw(); A.toast(`Rights management copied (${x.rights.artists.length} artist${x.rights.artists.length === 1 ? '' : 's'}${x.rights.label ? ', ' + x.rights.label : ''}) ✓`, 'ok');
+        return true;
+      };
+      // 1.9.5: never opens YouTube Studio by itself. Studio is read only if the user clicks the button.
+      dp().call('studio:readRights', ch, d.id).then((rr) => {
+        if (gotRights(rr) || !rr || !rr.canStudio) return;
+        A.modal(`<h3>Rights management copy karein?</h3><p class="x-muted">Is video ke Rights (Artists, label) app mein saved nahi hain. Studio khol ke padh sakte hain (video badla nahi jayega), ya baad mein © Rights button se khud bhar dein.</p>
+          <div class="x-actions"><button class="x-btn" data-close>Skip</button><button class="x-btn x-btn--grad" data-ok>Studio se padho</button></div>`, (bg, cl) => {
+          bg.querySelector('[data-ok]').onclick = () => { cl(); A.toast('Reading rights from Studio…', 'ok'); dp().call('studio:readRights', ch, d.id, { studio: true }).then((r2) => { if (!gotRights(r2)) A.toast('Rights could not be read: ' + ((r2 && r2.error) || 'not found'), 'error'); }).catch((e) => A.toast(e.message, 'error')); };
+        });
       }).catch(() => {});
       A.toast(`Details copied from "${d.title}" ✓ (title, description, tags, category, ${d.playlists.length} playlist${d.playlists.length === 1 ? '' : 's'}, audience, language; end screen will be imported after upload)`, 'ok');
     },
