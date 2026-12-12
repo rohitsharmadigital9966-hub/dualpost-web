@@ -232,8 +232,13 @@
     const url = tokenServer();
     let r, j = null;
     // text/plain body = simple request (no CORS preflight); Apps Script answers via a redirect that allows any origin.
-    try { r = await fetch(url, { method: 'POST', body: JSON.stringify(body), redirect: 'follow' }); }
-    catch (e) { throw AppError('Could not reach the login server (Token server URL). Check the URL in Settings > Developer setup and your internet.', 'NETWORK', 'retry', { retryable: true }); }
+    // 1.9.6c: try the saved URL, then the built-in one; no cookies (a signed-in Google session must not change the answer)
+    const urls = [...new Set([url, String(CFG.tokenServer || '').trim()].filter(Boolean))]; let lastErr = null;
+    for (const u of urls) {
+      try { r = await fetch(u, { method: 'POST', body: JSON.stringify(body), redirect: 'follow', credentials: 'omit', cache: 'no-store' }); lastErr = null; break; }
+      catch (e) { lastErr = e; }
+    }
+    if (lastErr) throw AppError('Could not reach the login server (' + (lastErr && lastErr.message || 'network') + '). URL used: ' + urls.join(' , ') + '. If an ad-blocker or privacy extension is on, allow script.google.com and script.googleusercontent.com.', 'NETWORK', 'retry', { retryable: true });
     try { j = await r.json(); } catch (_) {}
     if (!j) throw AppError('The login server gave an invalid answer (HTTP ' + r.status + '). Check the Token server URL and that the script is deployed for "Anyone".', 'TS_BAD');
     if (j.error) {
