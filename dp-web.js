@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '1.9.7-web';
+  const VERSION = '1.9.8-web';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -1304,7 +1304,12 @@
     let r;
     try { r = await extSend(stepMessage(job, s), 240000); }
     catch (e) { r = { ok: false, error: e.message }; }
-    if (r && r.ok) { Object.assign(s, { status: 'done', error: null, doneAt: nowIso(), note: r.note || null, result: r.result || null }); return; }
+    if (r && r.ok) {
+      Object.assign(s, { status: 'done', error: null, doneAt: nowIso(), note: r.note || null, result: r.result || null });
+      // 1.9.8: Rights saved with policy "Monetize" (green Policy preview) = monetization is on; mark the Monetization step done
+      if (s.type === 'rights' && r.monetized) { const m = (job.studio || []).find((x) => x.type === 'monetize' && x.status !== 'done'); if (m) Object.assign(m, { status: 'done', error: null, doneAt: nowIso(), note: 'Confirmed in Rights management (Policy preview: Monetize)', result: { monetization: 'On (upload policy)' } }); }
+      return;
+    }
     // 1.9.4: Studio sometimes keeps a greyed Save visible after a good Save ("still shows unsaved changes" / "Save button not found").
     // Read Rights management back; when Song + Artists are there, it is saved.
     if (s.type === 'rights' && r && /unsaved changes|save button was not found|did not keep rights/i.test(String(r.error || ''))) {

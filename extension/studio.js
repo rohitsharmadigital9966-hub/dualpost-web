@@ -646,7 +646,8 @@ async function studioUi(kind, cfg, videoId) {
       };
       const trig = await waitFor(findTrig, 20000);
       if (!trig) {
-        if (/monetiz(ation|ing)\W{0,3}(is )?on\b|ads are (turned )?on|monetization status\W+on/i.test(body())) result.monetization = 'On (already)';
+        if (/set via upload policy/i.test(body())) result.monetization = 'On (upload policy)';
+        else if (/monetiz(ation|ing)\W{0,3}(is )?on\b|ads are (turned )?on|monetization status\W+on/i.test(body())) result.monetization = 'On (already)';
         else return fail('monetization', 'The Monetization On/Off control was not found. Studio shows: "' + near().slice(0, 200) + '"', { retry: true });
       } else if (/^off\b/i.test((trig.innerText || txt(trig)).trim()) || (!/^on\b/i.test((trig.innerText || '').trim()) && /\boff\b/i.test(txt(trig)))) {
         await clickAt(trig); await sleep(1200);
@@ -814,7 +815,11 @@ async function studioUi(kind, cfg, videoId) {
     if (er) return fail('rights save', 'Studio refused the Save: ' + ((er.innerText || 'a required field is empty').trim().slice(0, 200)));
     const still = findBtn(/^save$/i, document);
     if (still) return fail('rights save', 'Studio still shows unsaved changes after Save (a required field is empty or invalid).', { retry: true });
-    return { ok: true };
+    // 1.7.5: the green "Policy preview: Monetize if Worldwide" box means monetization is on (CMS upload policy)
+    await sleep(800);
+    const bt = (document.body.innerText || '').replace(/\s+/g, ' ');
+    const monetized = /policy preview[\s\S]{0,120}monetize/i.test(bt) || /upload policy\s*monetize/i.test(bt);
+    return { ok: true, monetized, result: monetized ? { monetization: 'On (Rights policy: Monetize)' } : null };
   }
   return fail('input', 'Unknown Studio step ' + kind);
 }
