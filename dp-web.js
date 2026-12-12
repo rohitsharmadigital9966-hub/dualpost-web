@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '1.9.3-web';
+  const VERSION = '1.9.4-web';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -1229,6 +1229,14 @@
     try { r = await extSend(stepMessage(job, s), 240000); }
     catch (e) { r = { ok: false, error: e.message }; }
     if (r && r.ok) { Object.assign(s, { status: 'done', error: null, doneAt: nowIso(), note: r.note || null, result: r.result || null }); return; }
+    // 1.9.4: Studio sometimes keeps a greyed Save visible after a good Save ("still shows unsaved changes" / "Save button not found").
+    // Read Rights management back; when Song + Artists are there, it is saved.
+    if (s.type === 'rights' && r && /unsaved changes|save button was not found|did not keep rights/i.test(String(r.error || ''))) {
+      try {
+        const rb = await extSend({ op: 'studio-rights-read', type: 'studio-rights-read', channelId: job.yt.channelId, videoId: job.yt.videoId, config: {} }, 180000);
+        if (rb && rb.ok && rb.rights && (rb.rights.artists || []).length && String(rb.rights.song || '').trim()) { Object.assign(s, { status: 'done', error: null, doneAt: nowIso(), note: 'Verified in Studio: ' + rb.rights.artists.join(', ') }); return; }
+      } catch (_) {}
+    }
     if (r && r.processing && s.attempts < 180) { Object.assign(s, { error: 'YouTube is still processing the video. Retrying in 1 minute.', nextAt: new Date(Date.now() + 60 * 1000).toISOString() }); return; }
     const msg = (r && (r.error || (r.processing && 'Video was still processing after 3 hours.'))) || 'Unknown error';
     if (r && r.retry && s.attempts < 4) { Object.assign(s, { error: msg + ' (will retry)', nextAt: new Date(Date.now() + 5 * 60 * 1000).toISOString() }); return; }
@@ -1275,7 +1283,7 @@
     const text = String(o.text || '').trim();
     const poll = (o.poll || []).map((x) => String(x || '').trim()).filter(Boolean);
     if (o.poll && o.poll.length && (poll.length < 2 || poll.length > 5)) throw AppError('A poll needs 2 to 5 options.', 'BAD_POLL');
-    if (!text && !(o.images || []).length && !poll.length) throw AppError('Write something to post.', 'EMPTY');
+    if (!text && !(o.images || []).length && !poll.length && !o.videoId) throw AppError('Write something or link a video to post.', 'EMPTY');
     if ((o.images || []).length && poll.length) throw AppError('A post can have images or a poll, not both.', 'BAD_POST');
     const st = await extStatus();
     if (!st.ok) throw AppError('The DualPost Studio Helper extension is not connected. Install it (Copyright > Chrome extension setup), then try again.', 'NO_EXTENSION');
@@ -1296,6 +1304,28 @@
     return { results, log: community.log };
   }
 
+  // 1.9.4: scheduled community posts (posted from this tab at the time; keep DualPost open)
+  let cmSched = ls.get('cmSched', []);
+  const cmSave = () => ls.set('cmSched', cmSched);
+  function cmSchedule(o) {
+    const when = new Date(o.when).getTime();
+    if (!when || when < Date.now() + 30 * 1000) throw AppError('Choose a time in the future for the scheduled post.', 'BAD_TIME');
+    const ids = (o.channelIds || []).filter((id) => store.accounts.some((a) => a.id === id));
+    if (!ids.length) throw AppError('Choose at least one YouTube channel.', 'NO_CHANNEL');
+    if (!String(o.text || '').trim() && !(o.images || []).length && !o.videoId && !(o.poll || []).filter(Boolean).length) throw AppError('Write something or link a video to post.', 'EMPTY');
+    const item = { id: uid(), when: new Date(when).toISOString(), o: { channelIds: ids, text: o.text || '', images: o.images || [], videoId: o.videoId || '', poll: o.poll || [] }, created: nowIso() };
+    cmSched = [...cmSched, item].sort((a, b) => new Date(a.when) - new Date(b.when));
+    try { localStorage.setItem(LS + 'cmSched', JSON.stringify(cmSched)); } catch (e) { cmSched = cmSched.filter((x) => x.id !== item.id); throw AppError('Images are too large to keep for a scheduled post. Use fewer or smaller images.', 'STORAGE'); }
+    emit('community:sched', cmSched); return cmSched;
+  }
+  let cmBusy = false;
+  async function cmTick() {
+    if (cmBusy) return; const due = cmSched.find((x) => new Date(x.when).getTime() <= Date.now()); if (!due) return;
+    cmBusy = true;
+    try { await communityPost(due.o); } catch (e) { community.log = [{ id: uid(), at: nowIso(), channelId: '', channelTitle: 'Scheduled post', text: String(due.o.text || '').slice(0, 300), images: 0, poll: 0, ok: false, error: e.message, url: 'https://studio.youtube.com' }, ...community.log].slice(0, 100); ls.set('community', community.log); }
+    finally { cmSched = cmSched.filter((x) => x.id !== due.id); cmSave(); cmBusy = false; emit('community:sched', cmSched); emit('community:done', community.log); }
+  }
+  setInterval(() => cmTick().catch(() => {}), 30000); setTimeout(() => cmTick().catch(() => {}), 8000);
   // ---------- IPC table ----------
   const H = {
     'app:info': () => ({ version: VERSION, platform: 'web', userData: 'This browser (local storage on this device)', encryption: false }),
@@ -1352,6 +1382,9 @@
     'studiofix:clearDone': () => { fixes.list = fixes.list.filter((f) => (f.studio || []).some((s) => s.status !== 'done')); saveFixes(); return fixes.list; },
     'community:post': (o) => communityPost(o || {}),
     'community:log': () => community.log,
+    'community:schedule': (o) => cmSchedule(o || {}),
+    'community:scheduled': () => cmSched,
+    'community:unschedule': (id) => { cmSched = cmSched.filter((x) => x.id !== id); cmSave(); return cmSched; },
     'community:clearLog': () => { community.log = []; ls.set('community', []); return []; },
     'media:pickVideo': async () => { const f = await pickFiles(VIDEO_ACCEPT, false); return f[0] ? register(f[0], f[0].name, 'v') : null; },
     'media:pickVideos': async () => (await pickFiles(VIDEO_ACCEPT, true)).map((f) => register(f, f.name, 'v')),

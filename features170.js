@@ -63,7 +63,7 @@
           const q = bg.querySelector('[data-q]').value.trim().toLowerCase();
           const src = tab === 'channel' ? list : hist();
           const rows = src.filter((v) => !q || v.title.toLowerCase().includes(q) || v.id === q);
-          $l.innerHTML = rows.length ? rows.slice(0, 200).map((v) => `<button type="button" class="x7-v${chosen.has(v.id) ? ' is-on' : ''}" data-vid="${esc(v.id)}"><img src="${esc(v.thumb || `https://i.ytimg.com/vi/${v.id}/mqdefault.jpg`)}" alt="" referrerpolicy="no-referrer" loading="lazy"/><span class="t">${esc(v.title)}</span><span class="x-tiny">${esc(A.fmtDate(v.publishedAt))}${v.privacy && v.privacy !== 'public' ? ' · ' + esc(v.privacy) : ''}</span></button>`).join('') : `<div class="x-empty">${tab === 'channel' ? 'No uploads found on this channel.' : 'No uploaded videos in History yet.'}</div>`;
+          $l.innerHTML = rows.length ? rows.slice(0, 200).map((v) => `<button type="button" class="x7-v${chosen.has(v.id) ? ' is-on' : ''}" data-vid="${esc(v.id)}"><span class="x7-vimg" style="display:block;width:100%;aspect-ratio:16/9;border-radius:6px;background:#222 center/cover no-repeat url('${esc(v.thumb || `https://i.ytimg.com/vi/${v.id}/mqdefault.jpg`)}')"></span><span class="t">${esc(v.title)}</span><span class="x-tiny">${esc(A.fmtDate(v.publishedAt))}${v.privacy && v.privacy !== 'public' ? ' · ' + esc(v.privacy) : ''}</span></button>`).join('') : `<div class="x-empty">${tab === 'channel' ? 'No uploads found on this channel.' : 'No uploaded videos in History yet.'}</div>`;
           bg.querySelector('[data-n]').textContent = multi ? `${chosen.size} selected` : '';
         };
         const load = async () => {
@@ -76,6 +76,7 @@
         const byId = (id) => [...list, ...hist(), ...chosen.values()].find((v) => v.id === id);
         $l.addEventListener('click', (e) => {
           const b = e.target.closest('[data-vid]'); if (!b) return;
+          e.preventDefault(); e.stopPropagation();
           const v = byId(b.dataset.vid); if (!v) return;
           if (!multi) { cl(); finish([v]); return; }
           chosen.has(v.id) ? chosen.delete(v.id) : chosen.set(v.id, v); draw();
@@ -934,7 +935,10 @@
     root.querySelector('#cm-poll').checked = cm.poll;
     root.querySelector('#cm-pollbox').hidden = !cm.poll;
     root.querySelector('#cm-opts').innerHTML = cm.opts.map((o, i) => `<div class="x7-row"><input type="text" maxlength="65" data-cmopt="${i}" value="${esc(o)}" placeholder="Option ${i + 1}" style="flex:1"/>${cm.opts.length > 2 ? `<button type="button" class="x-btn x-btn--sm" data-cmoptdel="${i}">✕</button>` : ''}</div>`).join('') + (cm.opts.length < 5 ? '<button type="button" class="x-btn x-btn--sm" id="cm-optadd">+ Add option</button>' : '');
-    const go = root.querySelector('#cm-go'); go.disabled = cm.busy; go.innerHTML = cm.busy ? `<span class="x-spin"></span> ${esc(cm.prog || 'Posting…')}` : `Post now${cm.sel.size > 1 ? ` on ${cm.sel.size} channels` : ''}`;
+    const whenV = (A.$('cm-when') || {}).value;
+    const go = root.querySelector('#cm-go'); go.disabled = cm.busy; go.innerHTML = cm.busy ? `<span class="x-spin"></span> ${esc(cm.prog || 'Posting…')}` : `${whenV ? 'Schedule post' : 'Post now'}${cm.sel.size > 1 ? ` on ${cm.sel.size} channels` : ''}`;
+    let sb = root.querySelector('#cm-sched'); if (!sb) { sb = document.createElement('div'); sb.id = 'cm-sched'; sb.style.marginTop = '12px'; go.parentElement.insertAdjacentElement('afterend', sb); }
+    sb.innerHTML = (cm.sched || []).length ? `<p class="x-tiny" style="margin-bottom:6px">Scheduled posts (posted from this tab at the time):</p>` + cm.sched.map((x) => `<div class="x-row"><span class="x-chip"><i></i>${esc(A.fmtDate(x.when))}</span><div style="min-width:0;flex:1"><p class="x-tiny">${esc((x.o.text || (x.o.videoId ? 'Video link' : '')).slice(0, 120))}${x.o.images.length ? ` · ${x.o.images.length} image(s)` : ''}</p></div><button class="x-btn x-btn--sm x-btn--danger" data-cmunsched="${esc(x.id)}">Cancel</button></div>`).join('') : '';
     root.querySelector('#cm-log').innerHTML = cm.log.length ? cm.log.map((r) => `<div class="x-row"><span class="x-chip ${r.ok ? 'x-chip--ok' : 'x-chip--bad'}"><i></i>${r.ok ? 'Posted' : 'Failed'}</span><div class="x-qrow-meta" style="min-width:0;flex:1"><p class="x-rowtitle">${esc(r.channelTitle)} <span class="x-tiny">${esc(A.fmtDate(r.at))}</span></p><p class="x-tiny">${esc(r.text.slice(0, 140))}${r.images ? ` · ${r.images} image${r.images > 1 ? 's' : ''}` : ''}${r.poll ? ` · poll (${r.poll})` : ''}</p>${r.error ? `<p class="x-err">${esc(r.error)}</p>` : ''}</div><button class="x-btn x-btn--sm" data-open="${esc(r.url)}">Open</button></div>`).join('') : '<div class="x-empty">No posts yet.</div>';
     extStatus().then((st) => { const el = A.$('cm-ext'); if (el) el.innerHTML = st.studio ? `<p class="x-tiny">✓ Helper extension ${esc(st.version)} connected. Posts are made in your Chrome with your YouTube login.</p>` : extWarnHtml(st); });
   }
@@ -962,12 +966,21 @@
       if (e.target.closest('#cm-vdel')) { cm.videoId = ''; cm.videoTitle = ''; renderCommunity(); return; }
       if (e.target.closest('#cm-optadd')) { cm.opts.push(''); renderCommunity(); return; }
       const od = e.target.closest('[data-cmoptdel]'); if (od) { cm.opts.splice(Number(od.dataset.cmoptdel), 1); renderCommunity(); return; }
+      const us = e.target.closest('[data-cmunsched]'); if (us) { cm.sched = await dp().call('community:unschedule', us.dataset.cmunsched); renderCommunity(); return; }
       if (e.target.closest('#cm-clear')) { cm.log = await dp().call('community:clearLog'); renderCommunity(); return; }
       if (e.target.closest('#cm-go')) {
         const er = A.$('cm-error'); er.hidden = true;
         cm.busy = true; renderCommunity();
         try {
-          const r = await dp().call('community:post', { channelIds: [...cm.sel], text: A.$('cm-text').value, images: cm.images, videoId: cm.videoId, poll: cm.poll ? cm.opts : [] });
+          const payload = { channelIds: [...cm.sel], text: A.$('cm-text').value, images: cm.images, videoId: cm.videoId, poll: cm.poll ? cm.opts : [] };
+          const whenEl = A.$('cm-when');
+          if (whenEl && whenEl.value) {
+            cm.sched = await dp().call('community:schedule', { ...payload, when: new Date(whenEl.value).toISOString() });
+            A.toast('Community post scheduled ✓ (keep DualPost open in this Chrome)', 'ok');
+            A.$('cm-text').value = ''; cm.images = []; cm.videoId = ''; cm.videoTitle = ''; cm.opts = ['', '']; cm.poll = false; whenEl.value = '';
+            return;
+          }
+          const r = await dp().call('community:post', payload);
           cm.log = r.log; const ok = r.results.filter((x) => x.ok).length;
           if (ok) { A.toast(`Posted on ${ok} channel${ok > 1 ? 's' : ''} ✓`, 'ok'); if (ok === r.results.length) { A.$('cm-text').value = ''; cm.images = []; cm.videoId = ''; cm.opts = ['', '']; cm.poll = false; } }
           if (ok < r.results.length) A.toast(`${r.results.length - ok} post${r.results.length - ok > 1 ? 's' : ''} failed. See the list below.`, 'error');
@@ -975,6 +988,10 @@
         finally { cm.busy = false; cm.prog = ''; renderCommunity(); }
       }
     });
+    root.addEventListener('input', (e) => { if (e.target.id === 'cm-when') { const go = root.querySelector('#cm-go'); if (go && !cm.busy) go.textContent = (e.target.value ? 'Schedule post' : 'Post now') + (cm.sel.size > 1 ? ` on ${cm.sel.size} channels` : ''); } });
+    dp().on('community:sched', (l) => { cm.sched = l || []; renderCommunity(); });
+    dp().on('community:done', (l) => { cm.log = l || cm.log; renderCommunity(); });
+    dp().call('community:scheduled').then((l) => { cm.sched = l || []; }).catch(() => {});
     dp().on('community:progress', (p) => { if (p && p.text) { cm.prog = p.text; renderCommunity(); } });
     dp().call('community:log').then((l) => { cm.log = l || []; }).catch(() => {});
   }
