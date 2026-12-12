@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '1.9.10-beta';
+  const VERSION = '2.0.0-beta';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -1205,7 +1205,7 @@
   // ---------- 1.7.0-web: YouTube Studio steps (end screen, cards, community post) through the Helper extension 1.5.0 ----------
   // There is no public API for these. Each step is stored on the job (job.studio[]) and runs after the upload, in the user's own
   // signed-in Chrome, via the extension. "Still processing" -> retried every 5 minutes (up to 3 hours). Keep this tab open.
-  const STUDIO_EXT_MIN = '1.7.2';
+  const STUDIO_EXT_MIN = '1.8.0';
   const STUDIO_LABEL = { rights: 'Rights management', monetize: 'Monetization', endscreen: 'End screen', cards: 'Cards', community: 'Community post' };
   // existing videos ("Fix Ads off"): job-like entries { id, title, yt: { channelId, videoId }, studio: [] } run by the same queue
   const fixes = { list: ls.get('studioFix', []) };
@@ -1249,7 +1249,7 @@
       try { const v = await extSend({ op: 'hello' }, 4000); st = { ok: true, version: (v && v.version) || '' }; } catch (e) { st = { ok: false, error: e.message }; }
       for (const [job, s] of todo) {
         if (!st.ok || verLt(st.version, STUDIO_EXT_MIN)) {
-          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.7.9 in this Chrome (Copyright > Chrome extension setup).';
+          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.8.0 in this Chrome (Copyright > Chrome extension setup).';
           s.nextAt = new Date(Date.now() + 5 * 60 * 1000).toISOString(); s.attempts += 1;
           if (s.attempts > 288) { s.status = 'failed'; }
           continue;
@@ -1265,6 +1265,8 @@
     if (s.type === 'community') config = { ...s.config, text: communityText(job, s.config) };
     if (s.type === 'rights') config = { ...rightsConfig(job, s.config), title: job.title };
     if (s.type === 'monetize') config = { ...(s.config || {}), title: job.title };
+    const acc = store.accounts.find((a) => a.id === job.yt.channelId); // 1.8.0: the Helper matches the channel row by ID, then @handle, then this name
+    if (acc && config && typeof config === 'object') config = { ...config, chName: acc.title || '', chHandle: acc.handle || '' };
     return { op, type: op, channelId: job.yt.channelId, videoId: job.yt.videoId, config };
   }
   // Rights management (Content ID / CMS channels): Song defaults to the title, Custom ID defaults to the uploaded video's ID
@@ -1367,7 +1369,7 @@
       const acc = store.accounts.find((a) => a.id === id);
       emit('community:progress', { running: true, text: `Posting on ${acc.title}…` });
       let r;
-      try { r = await extSend({ op: 'studio-community', type: 'studio-community', channelId: id, config: { text: full, images: o.images || [], poll } }, 240000); }
+      try { r = await extSend({ op: 'studio-community', type: 'studio-community', channelId: id, config: { text: full, images: o.images || [], poll, chName: acc.title || '', chHandle: acc.handle || '' } }, 240000); }
       catch (e) { r = { ok: false, error: e.message }; }
       const row = { id: uid(), at: nowIso(), channelId: id, channelTitle: acc.title, text: full.slice(0, 300), images: (o.images || []).length, poll: poll.length, ok: !!(r && r.ok), error: r && !r.ok ? String(r.error || 'Failed') + (r.step ? ` [step: ${r.step}]` : '') : null, url: (r && r.url) || `https://www.youtube.com/channel/${id}/posts` };
       results.push(row);

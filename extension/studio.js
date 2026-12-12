@@ -1,4 +1,4 @@
-// DualPost Studio Helper 1.7.3: YouTube Studio steps that have no public API (end screen, cards, community post).
+// DualPost Studio Helper 1.8.0 (switches youtube.com to exactly the selected channel and verifies it before any step): YouTube Studio steps that have no public API (end screen, cards, community post).
 // Loaded by sw.js (importScripts). Everything runs in a minimized tab of the user's own signed-in Chrome; nothing leaves the PC.
 // The page sends { op|type: 'studio-endscreen' | 'studio-cards' | 'studio-community', channelId, videoId, config }.
 // Reply: { ok: true } | { ok: false, processing: true } | { ok: false, error, step, retry? }.
@@ -25,9 +25,10 @@ function sdClose() { clearTimeout(sdIdle); sdDetach(); const w = sdWin; sdWin = 
 // Now it closes ~10 s after the last queued step, and a window left over from a sleeping worker is closed when the worker wakes.
 let sdQueued = 0;
 (async () => { try { const { sdWin: old } = await chrome.storage.session.get('sdWin'); if (old != null && old !== sdWin) { await chrome.windows.remove(old).catch(() => {}); chrome.storage.session.remove('sdWin'); } } catch (_) {} })();
-// remembered Google account slot (authuser) per channel, so Studio opens on the right account at once instead of trying 0..4
-async function sdAuGet(ch) { try { const { sdAu } = await chrome.storage.local.get('sdAu'); return sdAu && Object.prototype.hasOwnProperty.call(sdAu, ch) ? sdAu[ch] : undefined; } catch (_) { return undefined; } }
-async function sdAuSet(ch, au) { try { const { sdAu } = await chrome.storage.local.get('sdAu'); await chrome.storage.local.set({ sdAu: { ...(sdAu || {}), [ch]: au } }); } catch (_) {} }
+// 1.8.0: remembered identity per channel { au, pageId }, saved only after a VERIFIED switch. Bare numbers from 1.7.x were unverified
+// authuser guesses (the cause of "Oops, you don't have permission" on brand channels), so they are ignored.
+async function sdAuGet(ch) { try { const { sdAu } = await chrome.storage.local.get('sdAu'); const v = sdAu && Object.prototype.hasOwnProperty.call(sdAu, ch) ? sdAu[ch] : undefined; if (!v || typeof v !== 'object') return undefined; return { au: v.au === null || v.au === undefined ? 0 : Number(v.au), pageId: String(v.pageId || '') }; } catch (_) { return undefined; } }
+async function sdAuSet(ch, v) { try { const { sdAu } = await chrome.storage.local.get('sdAu'); await chrome.storage.local.set({ sdAu: { ...(sdAu || {}), [ch]: { au: v && v.au !== null && v.au !== undefined ? Number(v.au) : 0, pageId: String((v && v.pageId) || ''), at: Date.now() } } }); } catch (_) {} }
 let sdCtx = null; // last opened channel { channelId, au, cfg, at } so back-to-back steps skip re-opening it
 let sdPrevWin = null;
 async function sdFocus() { if (sdWin != null) { const w = await chrome.windows.get(sdWin).catch(() => null); if (w && w.state === 'minimized') await chrome.windows.update(sdWin, { state: 'normal', focused: false }).catch(() => {}); } if (sdTab != null) await sdEmuFocus(sdTab).catch(() => {}); }
@@ -96,11 +97,12 @@ async function studioRun0(msg) {
   try { return await studioRun1(op, channelId, videoId, config, tabId); } finally { if (sdQueued <= 1) sdBlur(); }
 }
 async function studioRun1(op, channelId, videoId, config, tabId) {
-  // 1. open Studio on this channel (tries the signed-in Google accounts in this Chrome: authuser 0..4)
+  // 1.8.0: community posts never go through Studio: switch youtube.com to the channel (verified), then post
+  if (op === 'studio-community') { sdCtx = null; return sdCommunity(tabId, channelId, config); }
+  // 1. open Studio on this channel (1.8.0: switches youtube.com to exactly this channel first when Studio is on another one)
   let ctx = sdCtx && sdCtx.channelId === channelId && Date.now() - sdCtx.at < 10 * 60 * 1000 && op !== 'studio-check' ? sdCtx : null;
-  if (!ctx) { ctx = await sdOpenChannel(tabId, channelId); if (!ctx.ok) { sdCtx = null; return ctx; } sdCtx = { ...ctx, channelId, at: Date.now() }; }
+  if (!ctx) { ctx = await sdOpenChannel(tabId, channelId, config); if (!ctx.ok) { sdCtx = null; return ctx; } sdCtx = { ...ctx, channelId, at: Date.now() }; }
   if (op === 'studio-check') return { ok: true, del: ctx.cfg.del || '', authuser: ctx.au };
-  if (op === 'studio-community') return sdCommunity(tabId, channelId, ctx, config);
   const url = `https://studio.youtube.com/video/${videoId}/edit` + (ctx.au == null ? '' : `?authuser=${ctx.au}`);
   // 1.6.0: "Teach once" recipe. Replays the exact Studio requests the user's own Save made (Rights + Monetization) for this video,
   // the same way Studio itself sends them. Falls back to clicking through the UI when there is no recipe or the replay is refused.
@@ -149,61 +151,261 @@ async function studioRun1(op, channelId, videoId, config, tabId) {
   if (r && !r.ok && recipeErr) r.error = String(r.error || '') + ' (' + recipeErr + ')';
   return r || { ok: false, error: 'No result from the Studio page.', step: 'run', retry: true };
 }
-async function sdOpenChannel(tabId, channelId) {
-  let last = '';
-  const known = await sdAuGet(channelId);
-  const order = known === undefined ? [null, 0, 1, 2, 3, 4] : [known, ...[null, 0, 1, 2, 3, 4].filter((x) => x !== known)];
-  for (const au of order) {
-    const href = await sdNav(tabId, `https://studio.youtube.com/channel/${channelId}` + (au == null ? '' : `?authuser=${au}`)).catch(() => '');
-    last = href;
-    if (isLoginUrl(href)) { if (au == null) return { ok: false, error: 'Chrome is not signed in to YouTube. Sign in to YouTube in this Chrome, then retry.', step: 'sign-in' }; continue; }
-    let cfg = null;
-    for (let k = 0; k < 20 && !(cfg && cfg.key); k++) { cfg = await main(tabId, pageCfg).catch(() => null); if (!(cfg && cfg.key)) await sleep(400); }
-    if (!cfg || !cfg.key) continue;
-    if (cfg.ch && cfg.ch !== channelId) continue;
-    if (await main(tabId, () => /don.t have permission to view this page/i.test(document.body ? document.body.innerText : '')).catch(() => false)) continue;
-    sdAuSet(channelId, au);
-    return { ok: true, au, cfg };
-  }
-  // 1.7.9: Studio's own "Switch account" button on the permission page, then click this channel in the list (like the user does)
-  try { const r = await sdSwitchInStudio(tabId, channelId); if (r && r.ok) return r; } catch (_) {}
-  // 1.7.7: brand / other channels: find the channel in YouTube's own account switcher, switch to it (authuser + pageid), then open Studio again
-  try {
-    await sdNav(tabId, 'https://www.youtube.com/account');
-    let hits = await main(tabId, swFind, [channelId]).catch(() => null);
-    hits = Array.isArray(hits) ? hits : [];
-    // 1.7.8: the "All channels" list on youtube.com/account: click the selected channel like the user does
-    if (!hits.length) {
-      for (let k = 0; k < 10 && !hits.length; k++) {
-        const pt = await main(tabId, swPoint, [channelId]).catch(() => null);
-        if (pt && pt.x != null) { await sdTrustedClick(tabId, pt.x, pt.y).catch(() => {}); await sleep(4000); const si = await main(tabId, () => { try { const v = window.ytcfg && window.ytcfg.get && window.ytcfg.get('SESSION_INDEX'); return v == null ? null : Number(v); } catch (_) { return null; } }).catch(() => null); hits.push({ au: si != null ? si : pt.au, pageId: '', clicked: true }); break; }
-        await sleep(700);
-      }
-    }
-    for (const h of hits) {
-      const next = `/channel/${channelId}`;
-      if (!h.clicked) await sdNav(tabId, `https://www.youtube.com/signin?action_handle_signin=true&authuser=${h.au}${h.pageId ? '&pageid=' + encodeURIComponent(h.pageId) : ''}&skip_identity_prompt=true&next=${encodeURIComponent(next)}`).catch(() => '');
-      const href = await sdNav(tabId, `https://studio.youtube.com/channel/${channelId}` + (h.au == null ? '' : `?authuser=${h.au}`)).catch(() => '');
-      if (isLoginUrl(href)) continue;
-      let cfg = null;
-      for (let k = 0; k < 20 && !(cfg && cfg.key); k++) { cfg = await main(tabId, pageCfg).catch(() => null); if (!(cfg && cfg.key)) await sleep(400); }
-      if (!cfg || !cfg.key || (cfg.ch && cfg.ch !== channelId)) continue;
-      const bad = await main(tabId, () => /don.t have permission to view this page/i.test(document.body ? document.body.innerText : '')).catch(() => false);
-      if (bad) continue;
-      if (h.au != null) sdAuSet(channelId, h.au);
-      return { ok: true, au: h.au, cfg: { ...cfg, del: cfg.del || h.pageId || '' } };
-    }
-  } catch (_) {}
-  return { ok: false, error: 'This channel could not be opened in YouTube Studio in this Chrome. Sign in with the Google account that owns or manages it.' + (last ? ` [${String(last).slice(0, 80)}]` : ''), step: 'open channel' };
-}
+// ===================== 1.8.0: switch youtube.com to EXACTLY the selected channel, verify it, never act on the wrong one =====================
+// One Google login usually holds many brand channels: same authuser, different pageid. 1.7.x guessed authuser 0..4 straight in Studio,
+// which ends on "Oops, you don't have permission" for brand channels. 1.8.0 reads youtube.com/account ("All channels") and the account
+// switcher data, switches with that row's own sign-in link (authuser + pageid) or a real click on the row, then reads back the ACTIVE
+// channel (account menu + account_advanced) and only continues when it is the target. Anything else stops with a clear message.
+const sdSigninUrl = (au, pageId, next) => `https://www.youtube.com/signin?action_handle_signin=true&authuser=${au == null || isNaN(au) ? 0 : Number(au)}${pageId ? '&pageid=' + encodeURIComponent(pageId) : ''}&skip_identity_prompt=true&next=${encodeURIComponent(next || '/account')}`;
 async function sdChName(channelId) {
   try { const t = await (await fetch('https://www.youtube.com/channel/' + channelId, { credentials: 'omit' })).text();
     const n = (t.match(/<meta property="og:title" content="([^"]*)"/) || [])[1] || '';
-    const hd = (t.match(/"canonicalBaseUrl":"\/(@[^"]+)"/) || [])[1] || '';
+    const hd = (t.match(/"canonicalBaseUrl":"\/(@[^"]+)"/) || t.match(/"vanityChannelUrl":"https?:\/\/www\.youtube\.com\/(@[^"]+)"/) || [])[1] || '';
     const name = n.replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"').trim();
     let handle = ''; try { handle = decodeURIComponent(hd).toLowerCase(); } catch (_) { handle = hd.toLowerCase(); }
     return { name, handle };
   } catch (_) { return { name: '', handle: '' }; }
+}
+async function sdTarget(channelId, hint) {
+  const t = await sdChName(channelId);
+  const h = hint || {};
+  const hh = String(h.chHandle || '').trim().toLowerCase();
+  return { id: channelId, name: t.name || String(h.chName || '').trim(), handle: t.handle || (hh ? (hh[0] === '@' ? hh : '@' + hh) : '') };
+}
+// is what youtube.com reports as the ACTIVE channel the target? Any signal pointing at another channel = no. No signal at all = no.
+function sdMatch(w, t) {
+  if (!w) return { ok: false, why: 'active channel could not be read' };
+  const pos = []; const neg = [];
+  const one = (ids) => (Array.isArray(ids) && ids.length === 1 ? ids[0] : '');
+  const a = one(w.advIds); if (a) (a === t.id ? pos : neg).push('account_advanced=' + a);
+  const m = one(w.menuIds); if (m) (m === t.id ? pos : neg).push('account menu=' + m);
+  // (ytcfg CHANNEL_ID is not used: on a channel page it can be the channel being VIEWED, not the active one)
+  if (w.menuHandle && t.handle) (String(w.menuHandle).toLowerCase() === t.handle ? pos : neg).push('handle=' + w.menuHandle);
+  const active = w.menuName || w.menuHandle || a || m || '';
+  if (neg.length) return { ok: false, why: 'active is another channel (' + neg.join(', ') + ')', active };
+  if (!pos.length) return { ok: false, why: 'active channel could not be read', active };
+  return { ok: true, why: pos.join(', '), active };
+}
+// MAIN world, any www.youtube.com page: which channel is active right now (account menu + account_advanced + ytcfg)
+async function ytWho() {
+  const yc = window.ytcfg;
+  const g = (k) => { try { const v = yc && yc.get && yc.get(k); if (v !== undefined && v !== null) return v; } catch (_) {} return yc && yc.data_ ? yc.data_[k] : undefined; };
+  const out = { si: null, del: '', cfgCh: '', menuIds: [], menuHandle: '', menuName: '', advIds: [], loggedIn: g('LOGGED_IN') !== false, err: [] };
+  const si = g('SESSION_INDEX'); out.si = si === undefined || si === null || si === '' ? null : Number(si);
+  out.del = String(g('DELEGATED_SESSION_ID') || ''); out.cfgCh = String(g('CHANNEL_ID') || '');
+  const ck = (n) => { const mm = document.cookie.match(new RegExp('(?:^|; )' + n + '=([^;]*)')); return mm ? decodeURIComponent(mm[1]) : ''; };
+  const h = { 'Content-Type': 'application/json', 'X-Origin': location.origin, 'X-Youtube-Client-Name': '1' };
+  try {
+    const sap = ck('SAPISID') || ck('__Secure-3PAPISID');
+    if (sap && crypto && crypto.subtle) { const ts = Math.floor(Date.now() / 1000); const d = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(ts + ' ' + sap + ' ' + location.origin)); h.Authorization = 'SAPISIDHASH ' + ts + '_' + [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join(''); }
+  } catch (_) {}
+  if (out.si !== null) h['X-Goog-AuthUser'] = String(out.si);
+  if (out.del) h['X-Goog-PageId'] = out.del;
+  const ctx = g('INNERTUBE_CONTEXT'); if (ctx && ctx.client) h['X-Youtube-Client-Version'] = ctx.client.clientVersion;
+  const key = g('INNERTUBE_API_KEY');
+  const tx = (x) => (!x ? '' : typeof x === 'string' ? x : (x.simpleText || (x.runs || []).map((r) => r.text).join('') || ''));
+  try {
+    const r = await fetch('/youtubei/v1/account/account_menu?prettyPrint=false' + (key ? '&key=' + encodeURIComponent(key) : ''), { method: 'POST', credentials: 'include', headers: h, body: JSON.stringify({ context: ctx || { client: { clientName: 'WEB', clientVersion: '2.20250101.00.00' } } }) });
+    if (r.ok) {
+      const j = await r.json(); const seen = new Set(); const st = [j]; const ids = [];
+      while (st.length) {
+        const o = st.pop(); if (!o || typeof o !== 'object' || seen.has(o)) continue; seen.add(o);
+        if (o.activeAccountHeaderRenderer) { const a = o.activeAccountHeaderRenderer; out.menuName = tx(a.accountName).trim(); out.menuHandle = tx(a.channelHandle).trim().toLowerCase(); }
+        if (o.browseEndpoint && /^UC[\w-]{22}$/.test(o.browseEndpoint.browseId || '')) ids.push(o.browseEndpoint.browseId);
+        for (const k in o) if (o[k] && typeof o[k] === 'object') st.push(o[k]);
+      }
+      out.menuIds = [...new Set(ids)];
+    } else out.err.push('account_menu ' + r.status);
+  } catch (e) { out.err.push('account_menu ' + ((e && e.message) || e)); }
+  try {
+    const r = await fetch('/account_advanced', { credentials: 'include' });
+    if (r.ok) {
+      const t = await r.text();
+      const mm = t.match(/ytInitialData\s*=\s*(\{[\s\S]*?\});\s*<\/script>/);
+      out.advIds = [...new Set((mm ? mm[1] : '').match(/UC[\w-]{22}/g) || [])];
+    } else out.err.push('account_advanced ' + r.status);
+  } catch (e) { out.err.push('account_advanced ' + ((e && e.message) || e)); }
+  return out;
+}
+// MAIN world, youtube.com/account or /channel_switcher: the target channel's row in "All channels" (+ the account switcher data).
+// Match order: channel ID, then @handle, then exact name (a name shared by two rows is refused). Returns its sign-in link and where to click.
+async function swRows(t, withApi) {
+  const items = [];
+  const tx = (x) => (!x ? '' : typeof x === 'string' ? x : (x.simpleText || (x.runs || []).map((r) => r.text).join('') || x.content || ''));
+  const qp = (u, k) => { try { return new URL(u, location.origin).searchParams.get(k); } catch (_) { return null; } };
+  const linesOf = (el) => {
+    const s = (el.innerText !== undefined && el.innerText !== null && el.innerText !== '') ? el.innerText : null;
+    if (s) return s.split('\n').map((x) => x.trim()).filter(Boolean);
+    const out = []; const w = (n) => { for (const c of n.childNodes) { if (c.nodeType === 3) { const v = c.nodeValue.trim(); if (v) out.push(v); } else if (c.nodeType === 1) w(c); } }; w(el); return out;
+  };
+  const fromObj = (o, src, el, auDef) => {
+    let js = ''; try { js = JSON.stringify(o); } catch (_) { return; }
+    const it = { src, el: el || null, ids: js.match(/UC[\w-]{22}/g) || [], name: tx(o.accountName || o.title || o.channelTitle).trim(), handle: '', au: null, pageId: '', url: '', selected: !!o.isSelected };
+    const hd = tx(o.channelHandle).trim() || tx(o.accountByline).trim(); if (/^@\S+$/.test(hd)) it.handle = hd.toLowerCase();
+    const ep = o.serviceEndpoint || o.navigationEndpoint || {};
+    const sel = ep.selectActiveIdentityEndpoint;
+    if (sel) for (const tk of sel.supportedTokens || []) {
+      if (tk.pageIdToken) it.pageId = String(tk.pageIdToken.pageId || '');
+      if (tk.offlineCacheKeyToken && tk.offlineCacheKeyToken.clientCacheKey) it.ids.push('UC' + tk.offlineCacheKeyToken.clientCacheKey);
+      if (tk.accountSigninToken && tk.accountSigninToken.signinUrl) it.url = tk.accountSigninToken.signinUrl;
+    }
+    if (!it.url) { const u = (ep.urlEndpoint && ep.urlEndpoint.url) || (ep.commandMetadata && ep.commandMetadata.webCommandMetadata && ep.commandMetadata.webCommandMetadata.url) || ''; if (/signin|pageid=/.test(u)) it.url = u; }
+    if (it.url) { const a = qp(it.url, 'authuser'); if (a !== null && a !== '') it.au = Number(a); const p = qp(it.url, 'pageid'); if (p && !it.pageId) it.pageId = p; }
+    if (it.au === null) { const m = js.match(/authuser(?:=|\\u003d)(\d+)/); if (m) it.au = Number(m[1]); else if (auDef != null) it.au = auDef; }
+    it.ids = [...new Set(it.ids)];
+    items.push(it);
+  };
+  const walk = (root, src, el, auDef) => {
+    const seen = new Set(); const st = [root];
+    while (st.length) {
+      const o = st.pop(); if (!o || typeof o !== 'object' || seen.has(o)) continue; seen.add(o);
+      if (o.accountName || (o.serviceEndpoint && o.serviceEndpoint.selectActiveIdentityEndpoint)) { fromObj(o, src, el, auDef); continue; }
+      for (const k in o) if (o[k] && typeof o[k] === 'object') st.push(o[k]);
+    }
+  };
+  try { if (window.ytInitialData) walk(window.ytInitialData, 'page'); } catch (_) {}
+  const all = []; const deep = (root) => { for (const el of root.querySelectorAll('*')) { all.push(el); if (el.shadowRoot) deep(el.shadowRoot); } }; deep(document);
+  for (const el of all) {
+    const tag = el.tagName.toLowerCase();
+    if (/account-item|channel-switcher|account-section|compact-link/.test(tag)) {
+      const d = el.data || (el.__data && el.__data.data) || (el.polymerController && el.polymerController.data) || null;
+      if (d && typeof d === 'object') walk(d, 'dom', el);
+    }
+    if (tag === 'a' && el.getAttribute('href')) {
+      const href = el.getAttribute('href');
+      if (!/pageid=|\/signin\?|channel_switcher|authuser=|\/channel\/UC[\w-]{22}/.test(href)) continue;
+      const ln = linesOf(el); if (!ln.length) continue;
+      const full = new URL(href, location.origin).href;
+      const it = { src: 'link', el, ids: (href + ' ' + (el.getAttribute('data-channel-id') || '')).match(/UC[\w-]{22}/g) || [], name: ln[0], handle: (ln.find((x) => /^@\S+$/.test(x)) || '').toLowerCase(), au: null, pageId: qp(full, 'pageid') || '', url: full, selected: /✓|\u2713/.test(ln.join(' ')) };
+      const a = qp(full, 'authuser'); if (a !== null && a !== '') it.au = Number(a);
+      items.push(it);
+    }
+  }
+  if (withApi) {
+    for (let au = 0; au < 6; au++) {
+      try {
+        const r = await fetch('/getAccountSwitcherEndpoint', { credentials: 'include', headers: { 'X-Goog-AuthUser': String(au) } }); if (!r.ok) continue;
+        const j = JSON.parse((await r.text()).replace(/^\)\]\}'\s*/, '')); walk(j, 'api' + au, null, au);
+      } catch (_) {}
+    }
+  }
+  const nm = String(t.name || '').trim().toLowerCase(); const hd = String(t.handle || '').trim().toLowerCase();
+  for (const it of items) {
+    it.score = it.ids.includes(t.id) ? 3 : (hd && it.handle === hd) ? 2 : (nm && it.name.trim().toLowerCase() === nm) ? 1 : 0;
+    // an item that names another channel ID is never this channel, even if the name is the same
+    if (it.score < 3 && it.ids.length && it.ids.every((x) => x !== t.id) && it.ids.some((x) => /^UC/.test(x))) it.score = 0;
+  }
+  const hits = items.filter((x) => x.score > 0).sort((a, b) => b.score - a.score);
+  const names = [...new Set(items.map((x) => x.name).filter(Boolean))].slice(0, 30);
+  if (!hits.length) return { rows: items.length, names, best: null };
+  const top = hits[0].score;
+  if (top === 1) { const keys = new Set(hits.filter((x) => x.score === 1).map((x) => x.pageId || x.url || x.name + '|' + x.au)); if (keys.size > 1) return { rows: items.length, names, best: null, ambiguous: true }; }
+  const best = hits[0];
+  // merge what the other hits for the same channel know (the DOM row has the element, the switcher data has authuser / pageid)
+  const same = hits.filter((x) => x.score === top);
+  const pick = (k) => { for (const x of same) if (x[k] !== null && x[k] !== undefined && x[k] !== '') return x[k]; return k === 'au' ? null : ''; };
+  const res = { by: top === 3 ? 'id' : top === 2 ? 'handle' : 'name', au: pick('au'), pageId: pick('pageId'), url: pick('url'), name: best.name, handle: best.handle, x: null, y: null };
+  let el = (same.find((x) => x.el) || {}).el || null;
+  if (!el) {
+    // find the visible row by its text
+    let bestA = null;
+    for (const e of all) {
+      const ln = linesOf(e).map((x) => x.toLowerCase()); if (!ln.length || ln.length > 6) continue;
+      if (!((hd && ln.includes(hd)) || (nm && ln[0] === nm))) continue;
+      const r = e.getBoundingClientRect(); if (!r.width || !r.height) continue;
+      if (!bestA || r.width * r.height < bestA.a) bestA = { e, a: r.width * r.height };
+    }
+    el = bestA ? bestA.e : null;
+  }
+  if (el) {
+    const a = el.closest ? (el.closest('a') || el.querySelector('a')) : null;
+    if (a && a.getAttribute('target')) a.removeAttribute('target'); // the ↗ row must open in this tab, not a new one
+    if (!res.url && a && a.getAttribute('href')) res.url = new URL(a.getAttribute('href'), location.origin).href;
+    try { el.scrollIntoView({ block: 'center' }); } catch (_) {}
+    await new Promise((z) => setTimeout(z, 300));
+    const r = el.getBoundingClientRect();
+    if (r.width && r.height) { res.x = Math.round(r.left + Math.min(60, r.width / 2)); res.y = Math.round(r.top + r.height / 2); }
+  }
+  return { rows: items.length, names, best: res };
+}
+// switch youtube.com in the Studio window to channelId and verify it. { ok, au, pageId, name, handle, via } | { ok:false, error, step }
+async function sdSwitchTo(tabId, channelId, hint) {
+  const t = await sdTarget(channelId, hint);
+  const label = t.name ? `"${t.name}"${t.handle ? ' ' + t.handle : ''} (${channelId})` : channelId;
+  const tried = []; let lastActive = ''; let notListed = 0; let ambiguous = false;
+  const verify = async () => {
+    const href = await sdNav(tabId, 'https://www.youtube.com/account').catch(() => '');
+    if (isLoginUrl(href)) return { login: true };
+    let w = null; for (let k = 0; k < 3 && !w; k++) { w = await main(tabId, ytWho).catch(() => null); if (!w) await sleep(800); }
+    const m = sdMatch(w, t); if (m.active) lastActive = m.active;
+    return { w, m };
+  };
+  const done = async (v, via) => {
+    const au = v.w.si === null || v.w.si === undefined ? 0 : v.w.si;
+    await sdAuSet(channelId, { au, pageId: v.w.del || '' });
+    return { ok: true, au, pageId: v.w.del || '', name: t.name, handle: t.handle, via, check: v.m.why };
+  };
+  let v = await verify();
+  if (v.login) return { ok: false, step: 'sign-in', error: 'Is Chrome me YouTube signed in nahi hai. / youtube.com is not signed in in this Chrome. Sign in to YouTube here, then retry.' };
+  if (v.m.ok) return done(v, 'already active');
+  const known = await sdAuGet(channelId);
+  const plan = (known ? ['known'] : []).concat(['link', 'click']);
+  for (const how of plan) {
+    if (how === 'known') {
+      await sdNav(tabId, sdSigninUrl(known.au, known.pageId)).catch(() => '');
+    } else {
+      await sdNav(tabId, 'https://www.youtube.com/account').catch(() => '');
+      let r = await main(tabId, swRows, [t, how === 'link']).catch(() => null);
+      if ((!r || !r.best) && how === 'link') { await sdNav(tabId, 'https://www.youtube.com/channel_switcher').catch(() => ''); const r2 = await main(tabId, swRows, [t, false]).catch(() => null); if (r2 && r2.best) r = r2; else if (r2 && r2.ambiguous) r = r2; }
+      if (r && r.ambiguous) ambiguous = true;
+      if (!r || !r.best) { notListed += 1; tried.push(how + ': ' + (r && r.ambiguous ? 'two rows have this name' : 'channel not in the list' + (r && r.names && r.names.length ? ' [' + r.names.slice(0, 12).join(', ') + ']' : ''))); continue; }
+      const b = r.best;
+      if (how === 'link') {
+        const url = (b.pageId || b.au !== null) ? sdSigninUrl(b.au, b.pageId) : (/^https:\/\/(www\.youtube\.com|accounts\.google\.com)\//.test(b.url || '') ? b.url : '');
+        if (!url) { tried.push('link: row has no sign-in link'); continue; }
+        await sdNav(tabId, url).catch(() => '');
+      } else {
+        if (b.x === null) { tried.push('click: row not visible'); continue; }
+        await sdTrustedClick(tabId, b.x, b.y).catch(() => {});
+        await sleep(4000);
+      }
+    }
+    v = await verify();
+    if (v.login) return { ok: false, step: 'sign-in', error: 'YouTube ne sign-in maanga. / youtube.com asked for a sign-in while switching channel.' };
+    if (v.m.ok) return done(v, how);
+    tried.push(how + ': ' + v.m.why);
+  }
+  const why = ambiguous ? `Is naam ke do channel list me hain, isliye switch nahi kiya. / Two channels in youtube.com/account have this name, so DualPost did not guess.`
+    : notListed >= 2 ? `Ye channel is Chrome ki youtube.com/account → "All channels" list me nahi mila. / This channel is not in youtube.com/account → All channels in this Chrome; sign in with the Google account that owns or manages it.`
+    : `YouTube ko is channel par switch nahi kar paya${lastActive ? ' (abhi active: ' + lastActive + ')' : ''}. / YouTube in this Chrome did not switch to it${lastActive ? ' (still active: ' + lastActive + ')' : ''}.`;
+  return { ok: false, step: 'switch channel', error: `${label}: ${why} Kuch bhi post/save nahi kiya gaya. / Nothing was posted or changed. (${tried.join('; ')})` };
+}
+// open Studio on channelId, strictly verified (Studio's own active channel must be the target)
+async function sdStudioCheck(tabId, channelId, au) {
+  const href = await sdNav(tabId, `https://studio.youtube.com/channel/${channelId}` + (au ? `?authuser=${au}` : '')).catch(() => '');
+  if (isLoginUrl(href)) return { login: true, href };
+  let cfg = null; for (let k = 0; k < 20 && !(cfg && cfg.key); k++) { cfg = await main(tabId, pageCfg).catch(() => null); if (!(cfg && cfg.key)) await sleep(400); }
+  const bad = await main(tabId, noPerm).catch(() => false);
+  if (!cfg || !cfg.key) return { ok: false, href, bad };
+  const ok = !bad && (cfg.ch === channelId || (!cfg.ch && cfg.urlCh === channelId));
+  return { ok, cfg, href, bad, active: cfg.ch || '' };
+}
+async function sdOpenChannel(tabId, channelId, hint) {
+  const known = await sdAuGet(channelId);
+  // 1. Studio may already be on this channel (one try, on the remembered verified account if there is one; no authuser guessing)
+  let s = await sdStudioCheck(tabId, channelId, known ? known.au : null);
+  if (s.login) return { ok: false, error: 'Is Chrome me YouTube signed in nahi hai. / Chrome is not signed in to YouTube. Sign in to YouTube in this Chrome, then retry.', step: 'sign-in' };
+  if (s.ok) return { ok: true, au: known ? known.au : null, cfg: s.cfg };
+  // 2. switch youtube.com to exactly this channel (verified), then Studio on that account
+  const sw = await sdSwitchTo(tabId, channelId, hint);
+  if (sw.ok) {
+    s = await sdStudioCheck(tabId, channelId, sw.au);
+    if (s.ok) return { ok: true, au: sw.au, cfg: { ...s.cfg, del: s.cfg.del || sw.pageId || '' } };
+  }
+  // 3. Studio still says "you don't have permission": its own Switch account button, then this channel (like the user does)
+  try { const r = await sdSwitchInStudio(tabId, channelId, hint); if (r && r.ok) return r; } catch (_) {}
+  if (!sw.ok) return sw;
+  return { ok: false, step: 'open channel', error: `youtube.com is channel par switch ho gaya, par YouTube Studio ne ise nahi khola. / youtube.com switched to this channel, but YouTube Studio still refused it${s.active ? ' (Studio is on ' + s.active + ')' : ''}${s.bad ? ': "you don\'t have permission"' : ''}. The Google login needs Owner/Manager access to this channel in Studio.` };
 }
 // MAIN world, any YouTube page: where to click. mode 'btn' = the "Switch account" button, 'ch' = this channel's row
 async function stPoint(mode, name, handle) {
@@ -212,24 +414,24 @@ async function stPoint(mode, name, handle) {
   for (const el of all) {
     const r = el.getBoundingClientRect(); if (!r.width || !r.height || r.bottom < 0 || r.top > innerHeight + 2000) continue;
     const tx = (el.innerText || el.textContent || '').trim(); if (!tx || tx.length > 300) continue;
-    const lines = tx.split('\n').map((x) => x.trim().toLowerCase()).filter(Boolean);
+    const lines = el.innerText ? tx.split('\n').map((x) => x.trim().toLowerCase()).filter(Boolean) : [...el.querySelectorAll('*')].filter((c) => !c.children.length).map((c) => c.textContent.trim().toLowerCase()).filter(Boolean).concat(el.children.length ? [] : [tx.toLowerCase()]);
     const hit = mode === 'btn' ? (lines.length === 1 && lines[0] === 'switch account') : ((hd && lines.includes(hd)) || (nm && lines[0] === nm) || (nm && lines.includes(nm) && lines.length <= 4));
     if (!hit) continue;
     if (!best || r.width * r.height < best.a) best = { el, a: r.width * r.height };
   }
   if (!best) return null;
   try { best.el.scrollIntoView({ block: 'center' }); } catch (_) {}
-  await new Promise((z) => setTimeout(z, 400));
+  await new Promise((z) => setTimeout(z, 300));
   const r = best.el.getBoundingClientRect();
   return { x: Math.round(r.left + Math.min(40, r.width / 2)), y: Math.round(r.top + r.height / 2) };
 }
-const noPerm = () => /don.t have permission to view this page/i.test(document.body ? document.body.innerText : '');
-async function sdSwitchInStudio(tabId, channelId) {
+const noPerm = () => /don.t have permission to view this page/i.test(document.body ? (document.body.innerText || document.body.textContent || '') : '');
+async function sdSwitchInStudio(tabId, channelId, hint) {
   const href = await sdNav(tabId, `https://studio.youtube.com/channel/${channelId}`).catch(() => '');
   if (isLoginUrl(href)) return null;
   await sleep(1500);
   if (!(await main(tabId, noPerm).catch(() => false))) return null;
-  const { name, handle } = await sdChName(channelId);
+  const { name, handle } = await sdTarget(channelId, hint);
   if (!name && !handle) return null;
   let b = null; for (let k = 0; k < 10 && !b; k++) { b = await main(tabId, stPoint, ['btn', '', '']).catch(() => null); if (!b) await sleep(500); }
   if (!b) return null;
@@ -238,76 +440,57 @@ async function sdSwitchInStudio(tabId, channelId) {
   if (!c) return null;
   await sdTrustedClick(tabId, c.x, c.y);
   await sleep(5000);
-  let au = await main(tabId, () => { try { const v = window.ytcfg && window.ytcfg.get && window.ytcfg.get('SESSION_INDEX'); return v == null ? null : Number(v); } catch (_) { return null; } }).catch(() => null);
-  const h2 = await sdNav(tabId, `https://studio.youtube.com/channel/${channelId}` + (au == null ? '' : `?authuser=${au}`)).catch(() => '');
-  if (isLoginUrl(h2)) return null;
-  let cfg = null; for (let k = 0; k < 20 && !(cfg && cfg.key); k++) { cfg = await main(tabId, pageCfg).catch(() => null); if (!(cfg && cfg.key)) await sleep(400); }
-  if (!cfg || !cfg.key || (cfg.ch && cfg.ch !== channelId)) return null;
-  if (await main(tabId, noPerm).catch(() => false)) return null;
-  if (au != null) sdAuSet(channelId, au);
-  return { ok: true, au, cfg };
-}
-// runs on youtube.com/account (MAIN world): finds this channel's row in "All channels" (by its name / @handle) and returns where to click
-async function swPoint(channelId) {
-  if (!window.__dpChName) {
-    try { const t = await (await fetch('/channel/' + channelId, { credentials: 'omit' })).text();
-      const n = (t.match(/<meta property="og:title" content="([^"]*)"/) || [])[1] || '';
-      const hd = (t.match(/"canonicalBaseUrl":"\/(@[^"]+)"/) || t.match(/"vanityChannelUrl":"https?:\/\/www\.youtube\.com\/(@[^"]+)"/) || [])[1] || '';
-      const d = document.createElement('textarea'); d.innerHTML = n; window.__dpChName = { name: d.value.trim(), handle: decodeURIComponent(hd).toLowerCase() };
-    } catch (_) { window.__dpChName = { name: '', handle: '' }; }
-  }
-  const { name, handle } = window.__dpChName; if (!name && !handle) return null;
-  const rows = [...document.querySelectorAll('ytd-account-item-renderer, ytd-channel-switcher-page-renderer a, ytd-compact-link-renderer, a, tp-yt-paper-item, [role="link"], [role="menuitem"]')];
-  let best = null;
-  for (const el of rows) {
-    const tx = (el.innerText || '').trim(); if (!tx || tx.length > 300) continue;
-    const lines = tx.split('\n').map((x) => x.trim().toLowerCase());
-    const hit = (handle && lines.includes(handle)) || (name && lines[0] === name.toLowerCase());
-    if (!hit) continue;
-    const r = el.getBoundingClientRect(); if (!r.width || !r.height) continue;
-    if (!best || r.width * r.height < best.a) best = { el, a: r.width * r.height, r };
-  }
-  if (!best) return null;
-  best.el.scrollIntoView({ block: 'center' }); await new Promise((z) => setTimeout(z, 400));
-  const r = best.el.getBoundingClientRect();
-  let au = null; try { const js = JSON.stringify(best.el.data || (best.el.__data && best.el.__data.data) || {}); const m = js.match(/authuser=(\d+)/); if (m) au = Number(m[1]); } catch (_) {}
-  return { x: Math.round(r.left + Math.min(60, r.width / 2)), y: Math.round(r.top + r.height / 2), au, name };
-}
-// runs in youtube.com (MAIN world): list the identities of every signed-in Google account and return the ones for this channel
-async function swFind(channelId) {
-  const out = []; const key = channelId.replace(/^UC/, '');
-  for (let au = 0; au < 6; au++) {
-    let t = '';
-    try { const r = await fetch('/getAccountSwitcherEndpoint', { credentials: 'include', headers: { 'X-Goog-AuthUser': String(au) } }); if (!r.ok) continue; t = await r.text(); } catch (_) { continue; }
-    let j = null; try { j = JSON.parse(t.replace(/^\)\]\}'\s*/, '')); } catch (_) { continue; }
-    const walk = (o) => {
-      if (!o || typeof o !== 'object') return;
-      const ep = o.serviceEndpoint && o.serviceEndpoint.selectActiveIdentityEndpoint;
-      if (ep) {
-        const js = JSON.stringify(o); let pageId = ''; let ck = '';
-        for (const tk of (ep.supportedTokens || [])) { if (tk.pageIdToken) pageId = tk.pageIdToken.pageId || ''; if (tk.offlineCacheKeyToken) ck = tk.offlineCacheKeyToken.clientCacheKey || ''; }
-        if (ck === key || js.includes(channelId)) { const m = js.match(/authuser=(\d+)/); out.push({ au: m ? Number(m[1]) : au, pageId }); }
-      }
-      for (const k in o) walk(o[k]);
-    };
-    walk(j);
-    if (out.length) break;
-  }
-  const seen = new Set(); return out.filter((x) => { const k = x.au + '|' + x.pageId; if (seen.has(k)) return false; seen.add(k); return true; });
+  const au = await main(tabId, () => { try { const v = window.ytcfg && window.ytcfg.get && window.ytcfg.get('SESSION_INDEX'); return v === undefined || v === null || v === '' ? null : Number(v); } catch (_) { return null; } }).catch(() => null);
+  const s = await sdStudioCheck(tabId, channelId, au);
+  if (!s.ok) return null; // verified: Studio's active channel id == target
+  await sdAuSet(channelId, { au: au === null ? 0 : au, pageId: s.cfg.del || '' });
+  return { ok: true, au, cfg: s.cfg };
 }
 
 // ---------- community post ----------
-async function sdCommunity(tabId, channelId, ctx, config) {
-  // switch youtube.com to this channel (brand accounts use their page id), then open the channel's Posts tab
-  const au = ctx.au == null ? 0 : ctx.au; const del = (ctx.cfg && ctx.cfg.del) || '';
-  const next = `/channel/${channelId}/posts`;
-  const sw = `https://www.youtube.com/signin?action_handle_signin=true&authuser=${au}${del ? '&pageid=' + encodeURIComponent(del) : ''}&next=${encodeURIComponent(next)}`;
-  let href = await sdNav(tabId, sw).catch(() => '');
-  if (!/^https:\/\/www\.youtube\.com\/(channel\/|@)/.test(href)) href = await sdNav(tabId, 'https://www.youtube.com' + next).catch(() => '');
+// 1.8.0: switch youtube.com to the selected channel and VERIFY it, check the Posts page again right before posting, post, then read it back.
+async function sdCommunity(tabId, channelId, config) {
+  const sw = await sdSwitchTo(tabId, channelId, config);
+  if (!sw.ok) return sw;
+  const postsUrl = `https://www.youtube.com/channel/${channelId}/posts` + (sw.au ? `?authuser=${sw.au}` : '');
+  const href = await sdNav(tabId, postsUrl).catch(() => '');
   if (isLoginUrl(href)) return { ok: false, error: 'youtube.com asked for a sign-in in this Chrome.', step: 'sign-in' };
   await sleep(1500);
-  const r = await sdRun(tabId, communityUi, [config, channelId]);
-  return r || { ok: false, error: 'No result from the YouTube page.', step: 'run', retry: true };
+  // last gate before posting: still the same channel?
+  const t = { id: channelId, name: sw.name, handle: sw.handle };
+  const w = await main(tabId, ytWho).catch(() => null); const m = sdMatch(w, t);
+  if (!m.ok) return { ok: false, step: 'verify channel', error: `Post se pehle check fail: YouTube ab "${m.active || '?'}" par hai, "${sw.name || channelId}" par nahi. Post nahi kiya. / Last check before posting failed (${m.why}); nothing was posted.` };
+  const r = await sdRun(tabId, communityUi, [config, channelId, { name: sw.name, handle: sw.handle }]);
+  if (!r || !r.ok) return r || { ok: false, error: 'No result from the YouTube page.', step: 'run', retry: true };
+  // read back: the new post must be on this channel's Posts tab
+  const snippet = String(config.text || '').trim();
+  let back = null;
+  for (let k = 0; k < 2 && !(back && back.found); k++) {
+    await sleep(k ? 6000 : 3000);
+    await sdNav(tabId, postsUrl).catch(() => '');
+    back = await main(tabId, cmReadback, [snippet, channelId, r.postId || '']).catch(() => null);
+  }
+  const seen = !!(back && back.found);
+  return { ...r, channel: sw.name, verified: seen, url: (back && back.url) || r.url, note: `${r.note || ''} · on ${sw.name || channelId} (${sw.via})` + (seen ? ' · post seen on the channel ✓' : ' · posted, but not visible on the Posts tab yet') };
+}
+// MAIN world, the channel's Posts tab: is the post there (by its id or its text), and is it by this channel?
+function cmReadback(text, channelId, postId) {
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const want = norm(text).slice(0, 60);
+  const tx = (x) => (!x ? '' : x.simpleText || (x.runs || []).map((r) => r.text).join(''));
+  const seen = new Set(); const st = [window.ytInitialData]; let n = 0;
+  while (st.length) {
+    const o = st.pop(); if (!o || typeof o !== 'object' || seen.has(o)) continue; seen.add(o);
+    const p = o.backstagePostRenderer || o.sharedPostRenderer;
+    if (p) {
+      n += 1;
+      const by = p.authorEndpoint && p.authorEndpoint.browseEndpoint && p.authorEndpoint.browseEndpoint.browseId;
+      const okBy = !by || by === channelId;
+      if (okBy && ((postId && p.postId === postId) || (want && norm(tx(p.contentText)).startsWith(want)))) return { found: true, postId: p.postId || '', url: p.postId ? 'https://www.youtube.com/post/' + p.postId : location.href, posts: n };
+    }
+    for (const k in o) if (o[k] && typeof o[k] === 'object') st.push(o[k]);
+  }
+  return { found: false, posts: n };
 }
 
 // ===================== 1.7.0: upload through the YouTube Studio upload dialog =====================
@@ -401,7 +584,7 @@ async function learnRun(msg) {
   if (!/^UC[\w-]{22}$/.test(channelId)) throw new Error('Choose a channel.');
   if (!/^[\w-]{11}$/.test(videoId)) throw new Error('Enter a valid video ID (11 characters) of a video on this channel.');
   if (lrn) await learnFinish(true).catch(() => {});
-  const au = await sdAuGet(channelId);
+  const au = (await sdAuGet(channelId) || {}).au;
   const w = await chrome.windows.create({ url: 'about:blank', type: 'normal', state: 'normal', focused: true, width: 1300, height: 900 });
   const tab = w.tabs[0].id;
   lrn = { win: w.id, tab, channelId, videoId, title: String(msg.title || ''), reqs: [] };
@@ -955,7 +1138,7 @@ async function studioUi(kind, cfg, videoId) {
 
 // Community post on www.youtube.com/channel/<id>/posts. Text-only posts try YouTube's own backstage endpoint first
 // (the page's createBackstagePostParams + the page's own login); images / polls / fallback use the post box UI.
-async function communityUi(cfg, channelId) {
+async function communityUi(cfg, channelId, who) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const all = (root) => { const out = []; const walk = (n) => { for (const el of n.querySelectorAll('*')) { out.push(el); if (el.shadowRoot) walk(el.shadowRoot); } }; walk(root || document); return out; };
   const vis = (el) => { if (!el || !el.getBoundingClientRect) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
@@ -972,6 +1155,16 @@ async function communityUi(cfg, channelId) {
     const t = document.body.innerText || '';
     return fail('post box', /sign in/i.test(t) ? 'youtube.com is not signed in in this Chrome.' : 'The community post box is missing on this channel: the channel may not be eligible for community posts yet, or this Chrome is using a different channel on youtube.com. [' + url.slice(0, 80) + ']');
   }
+  // 1.8.0: this page must be the selected channel's own page, and the composer header (when it shows a name) must be that channel
+  try {
+    const md = window.ytInitialData && window.ytInitialData.metadata && window.ytInitialData.metadata.channelMetadataRenderer;
+    if (md && md.externalId && md.externalId !== channelId) return fail('verify channel', `Ye page doosre channel ka hai (${md.title || md.externalId}). Post nahi kiya. / This Posts page belongs to another channel; nothing was posted.`);
+    const want = String((who && who.name) || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const comp = all().find((el) => /^ytd-backstage-post-dialog-renderer$/i.test(el.tagName)) || dlgRoot;
+    const hdr = comp ? all(comp).find((el) => /^(author-text|channel-name|author-name)$/.test(el.id || '')) : null;
+    const got = String((hdr && (hdr.innerText || hdr.textContent)) || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (want && got && got !== want && !got.startsWith(want)) return fail('verify channel', `Post box "${got}" ke naam se khula, "${who.name}" ke naam se nahi. Post nahi kiya. / The post box is for "${got}", not "${who.name}"; nothing was posted.`);
+  } catch (_) {}
   // 1) text-only: YouTube's own endpoint with the page's params
   if (!images.length && !poll.length) {
     let params = '';
@@ -990,7 +1183,7 @@ async function communityUi(cfg, channelId) {
         const del = g('DELEGATED_SESSION_ID'); if (del) h['X-Goog-PageId'] = del;
         const ctx = g('INNERTUBE_CONTEXT'); if (ctx && ctx.client) h['X-Youtube-Client-Version'] = ctx.client.clientVersion;
         const r = await fetch('/youtubei/v1/backstage/create_post?prettyPrint=false', { method: 'POST', credentials: 'include', headers: h, body: JSON.stringify({ context: ctx, createBackstagePostParams: params, commentText: text }) });
-        if (r.ok) { const j = await r.json().catch(() => null); if (j && !j.error) return { ok: true, url, note: 'api' }; }
+        if (r.ok) { const j = await r.json().catch(() => null); if (j && !j.error) { const pid = (JSON.stringify(j).match(/"postId":"([\w-]+)"/) || [])[1] || ''; return { ok: true, url, note: 'api', postId: pid }; } }
       } catch (_) {}
     }
   }
