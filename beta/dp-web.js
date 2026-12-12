@@ -1269,10 +1269,15 @@
       song: String(c.song || '').trim() || job.title, customId: c.customIdAuto === false ? String(c.customId || '').trim() : job.yt.videoId,
       artists: (c.artists || []).filter(Boolean), label: c.label || '', genres: (c.genres || []).filter(Boolean), isrc: c.isrc || '', upc: c.upc || '', grid: c.grid || '', releaseDate: c.releaseDate || '' };
   }
-  async function readRights(chId, videoId) {
+  async function readRights(chId, videoId, opt) {
     // 1) saved in this app: the rights step of an earlier upload of that video
     const j = store.jobs.find((x) => x.yt && x.yt.videoId === videoId && Array.isArray(x.studio) && x.studio.some((s) => s.type === 'rights'));
     if (j) { const s = j.studio.find((x) => x.type === 'rights'); return { source: 'app', rights: { ...s.config } }; }
+    // 1b) 1.9.5: same channel's latest rights (artists / label are usually the same) - never opens Studio
+    const jc = [...store.jobs].reverse().find((x) => x.yt && x.yt.channelId === chId && Array.isArray(x.studio) && x.studio.some((s) => s.type === 'rights'));
+    if (jc && !(opt && opt.studio)) { const s = jc.studio.find((x) => x.type === 'rights'); return { source: 'channel', rights: { ...s.config } }; }
+    // 2) read from YouTube Studio through the Helper extension: ONLY when the user asked for it (1.9.5; before, Reuse details opened Studio by itself)
+    if (!(opt && opt.studio)) return { source: 'none', rights: null, canStudio: true };
     // 2) read from YouTube Studio through the Helper extension
     const st = await extStatus();
     if (!st.studio) return { source: 'none', rights: null, error: st.ok ? MSG_EXT_OLD : 'Helper extension not connected.' };
@@ -1437,7 +1442,7 @@
     'studio:learnGet': () => extSend({ op: 'studio-learn-get', type: 'studio-learn-get' }, 8000),
     'studio:learnClear': (ch) => extSend({ op: 'studio-learn-clear', type: 'studio-learn-clear', channelId: ch }, 8000),
     'studio:recentVideos': (ch) => store.jobs.filter((j) => j.yt && j.yt.videoId && (!ch || j.yt.channelId === ch)).slice(0, 30).map((j) => ({ id: j.yt.videoId, title: j.title })),
-    'studio:readRights': (chId, videoId) => readRights(chId, videoId),
+    'studio:readRights': (chId, videoId, opt) => readRights(chId, videoId, opt),
     'studiofix:list': () => fixes.list,
     'studiofix:add': (o) => fixAdd(o || {}),
     'studiofix:retry': (id) => studioRetry(id),
