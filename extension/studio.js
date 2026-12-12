@@ -1,4 +1,4 @@
-// DualPost Studio Helper 1.8.0 (switches youtube.com to exactly the selected channel and verifies it before any step): YouTube Studio steps that have no public API (end screen, cards, community post).
+// DualPost Studio Helper 1.8.1 (switches youtube.com to exactly the selected channel and verifies it before any step): YouTube Studio steps that have no public API (end screen, cards, community post).
 // Loaded by sw.js (importScripts). Everything runs in a minimized tab of the user's own signed-in Chrome; nothing leaves the PC.
 // The page sends { op|type: 'studio-endscreen' | 'studio-cards' | 'studio-community', channelId, videoId, config }.
 // Reply: { ok: true } | { ok: false, processing: true } | { ok: false, error, step, retry? }.
@@ -153,9 +153,10 @@ async function studioRun1(op, channelId, videoId, config, tabId) {
 }
 // ===================== 1.8.0: switch youtube.com to EXACTLY the selected channel, verify it, never act on the wrong one =====================
 // One Google login usually holds many brand channels: same authuser, different pageid. 1.7.x guessed authuser 0..4 straight in Studio,
-// which ends on "Oops, you don't have permission" for brand channels. 1.8.0 reads youtube.com/account ("All channels") and the account
-// switcher data, switches with that row's own sign-in link (authuser + pageid) or a real click on the row, then reads back the ACTIVE
-// channel (account menu + account_advanced) and only continues when it is the target. Anything else stops with a clear message.
+// which ends on "Oops, you don't have permission" for brand channels. 1.8.0 reads the "All channels" list and the account switcher data,
+// switches with that row (real click, or its sign-in link: authuser + pageid), then reads back the ACTIVE channel (account menu +
+// account_advanced + 1.8.1: the settings page "Your channel") and only continues when it is the target. Anything else stops with a clear message.
+// 1.8.1: the list is reached ONLY via youtube.com/channel_switcher?next=<url> (youtube.com/account opened directly is the settings page).
 const sdSigninUrl = (au, pageId, next) => `https://www.youtube.com/signin?action_handle_signin=true&authuser=${au == null || isNaN(au) ? 0 : Number(au)}${pageId ? '&pageid=' + encodeURIComponent(pageId) : ''}&skip_identity_prompt=true&next=${encodeURIComponent(next || '/account')}`;
 async function sdChName(channelId) {
   try { const t = await (await fetch('https://www.youtube.com/channel/' + channelId, { credentials: 'omit' })).text();
@@ -181,7 +182,10 @@ function sdMatch(w, t) {
   const m = one(w.menuIds); if (m) (m === t.id ? pos : neg).push('account menu=' + m);
   // (ytcfg CHANNEL_ID is not used: on a channel page it can be the channel being VIEWED, not the active one)
   if (w.menuHandle && t.handle) (String(w.menuHandle).toLowerCase() === t.handle ? pos : neg).push('handle=' + w.menuHandle);
-  const active = w.menuName || w.menuHandle || a || m || '';
+  // 1.8.1: youtube.com/account (settings) says "Your channel: <name>"; a third signal (only when the target's name is known)
+  const nrm = (x) => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (w.pageName && t.name) (nrm(w.pageName) === nrm(t.name) ? pos : neg).push('settings page=' + w.pageName);
+  const active = w.menuName || w.menuHandle || w.pageName || a || m || '';
   if (neg.length) return { ok: false, why: 'active is another channel (' + neg.join(', ') + ')', active };
   if (!pos.length) return { ok: false, why: 'active channel could not be read', active };
   return { ok: true, why: pos.join(', '), active };
@@ -190,7 +194,15 @@ function sdMatch(w, t) {
 async function ytWho() {
   const yc = window.ytcfg;
   const g = (k) => { try { const v = yc && yc.get && yc.get(k); if (v !== undefined && v !== null) return v; } catch (_) {} return yc && yc.data_ ? yc.data_[k] : undefined; };
-  const out = { si: null, del: '', cfgCh: '', menuIds: [], menuHandle: '', menuName: '', advIds: [], loggedIn: g('LOGGED_IN') !== false, err: [] };
+  const out = { si: null, del: '', cfgCh: '', menuIds: [], menuHandle: '', menuName: '', pageName: '', advIds: [], loggedIn: g('LOGGED_IN') !== false, err: [] };
+  // 1.8.1: the youtube.com/account SETTINGS page shows "Your channel: <name>" (label and name may be separate text nodes)
+  try {
+    if (document.body && /^\/account\/?$/.test(location.pathname)) {
+      const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); const parts = []; let n;
+      while ((n = tw.nextNode()) && parts.length < 4000) { const v = String(n.nodeValue || '').replace(/\s+/g, ' ').trim(); if (v) parts.push(v); }
+      for (let i = 0; i < parts.length; i++) { const mm = parts[i].match(/^your channel\b\s*:?\s*(.*)$/i); if (mm) { const nm = (mm[1] || parts[i + 1] || '').trim(); if (nm && !/^(channel status|add or manage|view advanced)/i.test(nm)) out.pageName = nm; break; } }
+    }
+  } catch (_) {}
   const si = g('SESSION_INDEX'); out.si = si === undefined || si === null || si === '' ? null : Number(si);
   out.del = String(g('DELEGATED_SESSION_ID') || ''); out.cfgCh = String(g('CHANNEL_ID') || '');
   const ck = (n) => { const mm = document.cookie.match(new RegExp('(?:^|; )' + n + '=([^;]*)')); return mm ? decodeURIComponent(mm[1]) : ''; };
@@ -238,9 +250,11 @@ async function swRows(t, withApi) {
     if (s) return s.split('\n').map((x) => x.trim()).filter(Boolean);
     const out = []; const w = (n) => { for (const c of n.childNodes) { if (c.nodeType === 3) { const v = c.nodeValue.trim(); if (v) out.push(v); } else if (c.nodeType === 1) w(c); } }; w(el); return out;
   };
+  // 1.8.1: row links carry next=<target url>, which contains the TARGET's channel ID on every row; never read IDs from next/continue
+  const noNext = (x) => String(x || '').replace(/((?:[?&]|\\u0026)(?:next|continue|followup|return_to)=)[^&"\\\s]*/gi, '$1');
   const fromObj = (o, src, el, auDef) => {
     let js = ''; try { js = JSON.stringify(o); } catch (_) { return; }
-    const it = { src, el: el || null, ids: js.match(/UC[\w-]{22}/g) || [], name: tx(o.accountName || o.title || o.channelTitle).trim(), handle: '', au: null, pageId: '', url: '', selected: !!o.isSelected };
+    const it = { src, el: el || null, ids: noNext(js).match(/UC[\w-]{22}/g) || [], name: tx(o.accountName || o.title || o.channelTitle).trim(), handle: '', au: null, pageId: '', url: '', selected: !!o.isSelected };
     const hd = tx(o.channelHandle).trim() || tx(o.accountByline).trim(); if (/^@\S+$/.test(hd)) it.handle = hd.toLowerCase();
     const ep = o.serviceEndpoint || o.navigationEndpoint || {};
     const sel = ep.selectActiveIdentityEndpoint;
@@ -276,7 +290,7 @@ async function swRows(t, withApi) {
       if (!/pageid=|\/signin\?|channel_switcher|authuser=|\/channel\/UC[\w-]{22}/.test(href)) continue;
       const ln = linesOf(el); if (!ln.length) continue;
       const full = new URL(href, location.origin).href;
-      const it = { src: 'link', el, ids: (href + ' ' + (el.getAttribute('data-channel-id') || '')).match(/UC[\w-]{22}/g) || [], name: ln[0], handle: (ln.find((x) => /^@\S+$/.test(x)) || '').toLowerCase(), au: null, pageId: qp(full, 'pageid') || '', url: full, selected: /✓|\u2713/.test(ln.join(' ')) };
+      const it = { src: 'link', el, ids: (noNext(href) + ' ' + (el.getAttribute('data-channel-id') || '')).match(/UC[\w-]{22}/g) || [], name: ln[0], handle: (ln.find((x) => /^@\S+$/.test(x)) || '').toLowerCase(), au: null, pageId: qp(full, 'pageid') || '', url: full, selected: /✓|\u2713/.test(ln.join(' ')) };
       const a = qp(full, 'authuser'); if (a !== null && a !== '') it.au = Number(a);
       items.push(it);
     }
@@ -305,34 +319,135 @@ async function swRows(t, withApi) {
   const same = hits.filter((x) => x.score === top);
   const pick = (k) => { for (const x of same) if (x[k] !== null && x[k] !== undefined && x[k] !== '') return x[k]; return k === 'au' ? null : ''; };
   const res = { by: top === 3 ? 'id' : top === 2 ? 'handle' : 'name', au: pick('au'), pageId: pick('pageId'), url: pick('url'), name: best.name, handle: best.handle, x: null, y: null };
-  let el = (same.find((x) => x.el) || {}).el || null;
-  if (!el) {
-    // find the visible row by its text
+  // find the visible row by its text (fresh DOM walk; rows can be re-rendered while the list loads)
+  const byText = () => {
+    const fresh = []; const dp = (root) => { for (const e of root.querySelectorAll('*')) { fresh.push(e); if (e.shadowRoot) dp(e.shadowRoot); } }; dp(document);
     let bestA = null;
-    for (const e of all) {
+    for (const e of fresh) {
       const ln = linesOf(e).map((x) => x.toLowerCase()); if (!ln.length || ln.length > 6) continue;
       if (!((hd && ln.includes(hd)) || (nm && ln[0] === nm))) continue;
       const r = e.getBoundingClientRect(); if (!r.width || !r.height) continue;
       if (!bestA || r.width * r.height < bestA.a) bestA = { e, a: r.width * r.height };
     }
-    el = bestA ? bestA.e : null;
-  }
+    return bestA ? bestA.e : null;
+  };
+  const prep = (e) => { const a = e.closest ? (e.closest('a') || e.querySelector('a')) : null; if (a && a.getAttribute('target')) a.removeAttribute('target'); return a; };
+  let el = (same.find((x) => x.el) || {}).el || null;
+  if (!el) el = byText();
   if (el) {
-    const a = el.closest ? (el.closest('a') || el.querySelector('a')) : null;
-    if (a && a.getAttribute('target')) a.removeAttribute('target'); // the ↗ row must open in this tab, not a new one
+    const a = prep(el); // the ↗ row must open in this tab, not a new one
     if (!res.url && a && a.getAttribute('href')) res.url = new URL(a.getAttribute('href'), location.origin).href;
     try { el.scrollIntoView({ block: 'center' }); } catch (_) {}
     await new Promise((z) => setTimeout(z, 300));
-    const r = el.getBoundingClientRect();
+    let r = el.isConnected === false ? { width: 0, height: 0 } : el.getBoundingClientRect();
+    if (!r.width || !r.height) { const e2 = byText(); if (e2) { el = e2; prep(el); r = el.getBoundingClientRect(); } }
     if (r.width && r.height) { res.x = Math.round(r.left + Math.min(60, r.width / 2)); res.y = Math.round(r.top + r.height / 2); }
   }
   return { rows: items.length, names, best: res };
 }
-// switch youtube.com in the Studio window to channelId and verify it. { ok, au, pageId, name, handle, via } | { ok:false, error, step }
-async function sdSwitchTo(tabId, channelId, hint) {
+// ---------- 1.8.1: reach the "All channels" grid ----------
+// Real Chrome: youtube.com/account opened directly is the SETTINGS page ("Your channel: <name>"), NOT the channel list. The list only
+// appears via youtube.com/channel_switcher?next=<url>: a dark blank page for 1-2 s, then the address bar flips to youtube.com/account (SPA)
+// and the grid renders. So the URL is never "ready" by itself: the page content (rows) decides.
+const SW_URL = (next) => 'https://www.youtube.com/channel_switcher?next=' + encodeURIComponent(next || 'https://www.youtube.com/account');
+// MAIN world: state of the page. rows = channel rows of the grid; settings = the account settings page
+function swGrid() {
+  const all = []; const deep = (root) => { for (const el of root.querySelectorAll('*')) { all.push(el); if (el.shadowRoot) deep(el.shadowRoot); } }; if (document.body) deep(document);
+  const txt = document.body ? (document.body.innerText || document.body.textContent || '') : '';
+  let rows = 0;
+  for (const el of all) { if (!/account-item/.test(el.tagName.toLowerCase())) continue; let inner = false; for (let q = el.parentElement; q; q = q.parentElement) if (/account-item/.test(q.tagName.toLowerCase())) { inner = true; break; } if (!inner) rows += 1; }
+  if (!rows) for (const el of all) { if (el.tagName === 'A' && /\/signin\?[^#]*(pageid=|authuser=)|[?&]pageid=/.test(el.getAttribute('href') || '')) rows += 1; }
+  const search = all.some((e) => e.tagName === 'INPUT' && /search your channels/i.test((e.getAttribute('placeholder') || '') + ' ' + (e.getAttribute('aria-label') || '')));
+  return { rows, search, allCh: /all channels/i.test(txt), settings: !rows && /choose how you appear|your channel\b/i.test(txt), href: location.href };
+}
+// MAIN world: scroll so a long list loads its next rows
+function swScroll() {
+  const all = []; const deep = (root) => { for (const el of root.querySelectorAll('*')) { all.push(el); if (el.shadowRoot) deep(el.shadowRoot); } }; if (document.body) deep(document);
+  const rows = all.filter((e) => /account-item/.test(e.tagName.toLowerCase()) || (e.tagName === 'A' && /\/signin\?|pageid=/.test(e.getAttribute('href') || '')));
+  try { if (rows.length) rows[rows.length - 1].scrollIntoView({ block: 'end' }); } catch (_) {}
+  try { window.scrollTo(0, Math.max(document.documentElement.scrollHeight || 0, document.body ? document.body.scrollHeight : 0, 100000)); } catch (_) {}
+  for (const el of all) { try { if (el.scrollHeight > el.clientHeight + 20 && /auto|scroll/.test(getComputedStyle(el).overflowY)) el.scrollTop = el.scrollHeight; } catch (_) {} }
+  return rows.length;
+}
+// MAIN world: type into "Search your channels" (if the grid has it)
+function swSearch(q) {
+  const all = []; const deep = (root) => { for (const el of root.querySelectorAll('*')) { all.push(el); if (el.shadowRoot) deep(el.shadowRoot); } }; if (document.body) deep(document);
+  const inp = all.find((e) => e.tagName === 'INPUT' && /search your channels/i.test((e.getAttribute('placeholder') || '') + ' ' + (e.getAttribute('aria-label') || '')));
+  if (!inp) return false;
+  try { inp.focus(); } catch (_) {}
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(inp, String(q || ''));
+  for (const t of ['input', 'change']) inp.dispatchEvent(new Event(t, { bubbles: true, composed: true }));
+  inp.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, composed: true, key: 'a' }));
+  return true;
+}
+// MAIN world, settings page: the "Add or manage your channel(s)" link (opens the list in THIS tab)
+async function swManage() {
+  const a = [...document.querySelectorAll('a')].find((x) => /add or manage your channel/i.test(x.textContent || '') || /channel_switcher/.test(x.getAttribute('href') || ''));
+  if (!a) return null;
+  a.removeAttribute('target');
+  try { a.scrollIntoView({ block: 'center' }); } catch (_) {}
+  await new Promise((z) => setTimeout(z, 200));
+  const r = a.getBoundingClientRect();
+  return { href: new URL(a.getAttribute('href'), location.origin).href, x: r.width ? Math.round(r.left + Math.min(40, r.width / 2)) : null, y: r.height ? Math.round(r.top + r.height / 2) : null };
+}
+// wait (~15 s) until the grid has rows; the URL alone never counts
+async function sdGridWait(tabId, tries = 30) {
+  let g = null;
+  for (let k = 0; k < tries; k++) { g = await main(tabId, swGrid).catch(() => null); if (g && g.rows > 0) return g; await sleep(500); }
+  return g;
+}
+// find the target row in the (long, lazily loaded) grid: scroll until the row count stops growing, then "Search your channels"
+async function sdListFind(tabId, t, withApi) {
+  let r = null; let prev = -1; let same = 0;
+  for (let k = 0; k < 25; k++) {
+    r = await main(tabId, swRows, [t, false]).catch(() => null);
+    if (r && r.ambiguous) return r;
+    if (r && r.best && r.best.by !== 'name') return r; // ID / @handle: unique, done
+    const g = await main(tabId, swGrid).catch(() => null); const n = g ? g.rows : 0;
+    if (n === prev) { same += 1; if (same >= 2) break; } else same = 0; // a name match is only trusted once the whole list is loaded
+    prev = n;
+    await main(tabId, swScroll).catch(() => 0); await sleep(700);
+  }
+  if (r && (r.best || r.ambiguous)) return r;
+  for (const q of [t.handle, t.name].filter(Boolean)) {
+    const ok = await main(tabId, swSearch, [q]).catch(() => false); if (!ok) break;
+    for (let k = 0; k < 6; k++) { await sleep(600); const r2 = await main(tabId, swRows, [t, false]).catch(() => null); if (r2 && (r2.best || r2.ambiguous)) return r2; if (r2) r = r2; }
+  }
+  if (withApi) { const r3 = await main(tabId, swRows, [t, true]).catch(() => null); if (r3 && (r3.best || r3.ambiguous)) return r3; }
+  return r;
+}
+// open the grid in THIS tab: channel_switcher?next=... (primary), else the settings page's "Add or manage your channel(s)" link
+async function sdOpenList(tabId, t, next, withApi) {
+  const href = await sdNav(tabId, SW_URL(next)).catch(() => '');
+  if (isLoginUrl(href)) return { login: true };
+  let g = await sdGridWait(tabId);
+  if (!g || !g.rows) {
+    await sdNav(tabId, 'https://www.youtube.com/account').catch(() => '');
+    const p = await main(tabId, swManage).catch(() => null);
+    if (p && p.x !== null) { await sdTrustedClick(tabId, p.x, p.y).catch(() => {}); g = await sdGridWait(tabId, 20); }
+    if ((!g || !g.rows) && p && /^https:\/\/www\.youtube\.com\//.test(p.href)) { await sdNav(tabId, p.href).catch(() => ''); g = await sdGridWait(tabId, 20); }
+  }
+  if (!g || !g.rows) return { noGrid: true, r: null };
+  return { r: await sdListFind(tabId, t, withApi) };
+}
+// real click on the row, then wait until the tab left the grid (navigated to next / reloaded)
+async function sdRowClick(tabId, b) {
+  await sdTrustedClick(tabId, b.x, b.y).catch(() => {});
+  for (let k = 0; k < 20; k++) {
+    await sleep(700);
+    const u = await chrome.tabs.get(tabId).then((x) => x.url || '', () => '');
+    if (u && !/^https:\/\/www\.youtube\.com\/(channel_switcher|account)\b/.test(u)) break;
+    const g = await main(tabId, swGrid).catch(() => null);
+    if (g && !g.rows) break;
+  }
+  await sleep(1500);
+}
+// switch youtube.com in the Helper's tab to channelId and verify it. { ok, au, pageId, name, handle, via } | { ok:false, error, step }
+async function sdSwitchTo(tabId, channelId, hint, next) {
   const t = await sdTarget(channelId, hint);
   const label = t.name ? `"${t.name}"${t.handle ? ' ' + t.handle : ''} (${channelId})` : channelId;
-  const tried = []; let lastActive = ''; let notListed = 0; let ambiguous = false;
+  const tried = []; let lastActive = ''; let notListed = 0; let ambiguous = false; let noGrid = 0;
+  // verify on the settings page (youtube.com/account): account menu + account_advanced + "Your channel: <name>"
   const verify = async () => {
     const href = await sdNav(tabId, 'https://www.youtube.com/account').catch(() => '');
     if (isLoginUrl(href)) return { login: true };
@@ -349,25 +464,25 @@ async function sdSwitchTo(tabId, channelId, hint) {
   if (v.login) return { ok: false, step: 'sign-in', error: 'Is Chrome me YouTube signed in nahi hai. / youtube.com is not signed in in this Chrome. Sign in to YouTube here, then retry.' };
   if (v.m.ok) return done(v, 'already active');
   const known = await sdAuGet(channelId);
-  const plan = (known ? ['known'] : []).concat(['link', 'click']);
+  const plan = (known ? ['known'] : []).concat(['click', 'link']);
   for (const how of plan) {
     if (how === 'known') {
       await sdNav(tabId, sdSigninUrl(known.au, known.pageId)).catch(() => '');
     } else {
-      await sdNav(tabId, 'https://www.youtube.com/account').catch(() => '');
-      let r = await main(tabId, swRows, [t, how === 'link']).catch(() => null);
-      if ((!r || !r.best) && how === 'link') { await sdNav(tabId, 'https://www.youtube.com/channel_switcher').catch(() => ''); const r2 = await main(tabId, swRows, [t, false]).catch(() => null); if (r2 && r2.best) r = r2; else if (r2 && r2.ambiguous) r = r2; }
+      const o = await sdOpenList(tabId, t, next, how === 'link');
+      if (o.login) return { ok: false, step: 'sign-in', error: 'YouTube ne sign-in maanga. / youtube.com asked for a sign-in while opening the channel list.' };
+      const r = o.r;
+      if (o.noGrid) { noGrid += 1; tried.push(how + ': All channels list did not load'); continue; }
       if (r && r.ambiguous) ambiguous = true;
       if (!r || !r.best) { notListed += 1; tried.push(how + ': ' + (r && r.ambiguous ? 'two rows have this name' : 'channel not in the list' + (r && r.names && r.names.length ? ' [' + r.names.slice(0, 12).join(', ') + ']' : ''))); continue; }
       const b = r.best;
-      if (how === 'link') {
+      if (how === 'click') {
+        if (b.x === null) { tried.push('click: row not visible'); continue; }
+        await sdRowClick(tabId, b);
+      } else {
         const url = (b.pageId || b.au !== null) ? sdSigninUrl(b.au, b.pageId) : (/^https:\/\/(www\.youtube\.com|accounts\.google\.com)\//.test(b.url || '') ? b.url : '');
         if (!url) { tried.push('link: row has no sign-in link'); continue; }
         await sdNav(tabId, url).catch(() => '');
-      } else {
-        if (b.x === null) { tried.push('click: row not visible'); continue; }
-        await sdTrustedClick(tabId, b.x, b.y).catch(() => {});
-        await sleep(4000);
       }
     }
     v = await verify();
@@ -375,8 +490,9 @@ async function sdSwitchTo(tabId, channelId, hint) {
     if (v.m.ok) return done(v, how);
     tried.push(how + ': ' + v.m.why);
   }
-  const why = ambiguous ? `Is naam ke do channel list me hain, isliye switch nahi kiya. / Two channels in youtube.com/account have this name, so DualPost did not guess.`
-    : notListed >= 2 ? `Ye channel is Chrome ki youtube.com/account → "All channels" list me nahi mila. / This channel is not in youtube.com/account → All channels in this Chrome; sign in with the Google account that owns or manages it.`
+  const why = ambiguous ? `Is naam ke do channel list me hain, isliye switch nahi kiya. / Two channels in the All channels list have this name, so DualPost did not guess.`
+    : noGrid >= 2 ? `YouTube ki "All channels" list (youtube.com/channel_switcher) nahi khuli. / The All channels list (youtube.com/channel_switcher) did not load in this Chrome.`
+    : notListed + noGrid >= 2 ? `Ye channel is Chrome ki "All channels" list (youtube.com/channel_switcher) me nahi mila. / This channel is not in All channels (youtube.com/channel_switcher) in this Chrome; sign in with the Google account that owns or manages it.`
     : `YouTube ko is channel par switch nahi kar paya${lastActive ? ' (abhi active: ' + lastActive + ')' : ''}. / YouTube in this Chrome did not switch to it${lastActive ? ' (still active: ' + lastActive + ')' : ''}.`;
   return { ok: false, step: 'switch channel', error: `${label}: ${why} Kuch bhi post/save nahi kiya gaya. / Nothing was posted or changed. (${tried.join('; ')})` };
 }
@@ -397,7 +513,7 @@ async function sdOpenChannel(tabId, channelId, hint) {
   if (s.login) return { ok: false, error: 'Is Chrome me YouTube signed in nahi hai. / Chrome is not signed in to YouTube. Sign in to YouTube in this Chrome, then retry.', step: 'sign-in' };
   if (s.ok) return { ok: true, au: known ? known.au : null, cfg: s.cfg };
   // 2. switch youtube.com to exactly this channel (verified), then Studio on that account
-  const sw = await sdSwitchTo(tabId, channelId, hint);
+  const sw = await sdSwitchTo(tabId, channelId, hint, `https://studio.youtube.com/channel/${channelId}`);
   if (sw.ok) {
     s = await sdStudioCheck(tabId, channelId, sw.au);
     if (s.ok) return { ok: true, au: sw.au, cfg: { ...s.cfg, del: s.cfg.del || sw.pageId || '' } };
@@ -426,23 +542,46 @@ async function stPoint(mode, name, handle) {
   return { x: Math.round(r.left + Math.min(40, r.width / 2)), y: Math.round(r.top + r.height / 2) };
 }
 const noPerm = () => /don.t have permission to view this page/i.test(document.body ? (document.body.innerText || document.body.textContent || '') : '');
+// 1.8.1: in real Chrome Studio's "Switch account" opens a NEW TAB (youtube.com/channel_switcher?next=<studio url> -> grid at /account).
+// The Helper catches that tab (openerTabId / new channel_switcher|account tab), clicks the channel row there, closes it, and re-checks
+// Studio in its own tab. If Studio shows the list in place instead (older UI), the row is clicked in the same tab.
 async function sdSwitchInStudio(tabId, channelId, hint) {
   const href = await sdNav(tabId, `https://studio.youtube.com/channel/${channelId}`).catch(() => '');
   if (isLoginUrl(href)) return null;
   await sleep(1500);
   if (!(await main(tabId, noPerm).catch(() => false))) return null;
-  const { name, handle } = await sdTarget(channelId, hint);
-  if (!name && !handle) return null;
+  const t = await sdTarget(channelId, hint);
+  if (!t.name && !t.handle) return null;
   let b = null; for (let k = 0; k < 10 && !b; k++) { b = await main(tabId, stPoint, ['btn', '', '']).catch(() => null); if (!b) await sleep(500); }
   if (!b) return null;
-  await sdTrustedClick(tabId, b.x, b.y);
-  let c = null; for (let k = 0; k < 16 && !c; k++) { await sleep(700); c = await main(tabId, stPoint, ['ch', name, handle]).catch(() => null); }
-  if (!c) return null;
-  await sdTrustedClick(tabId, c.x, c.y);
-  await sleep(5000);
-  const au = await main(tabId, () => { try { const v = window.ytcfg && window.ytcfg.get && window.ytcfg.get('SESSION_INDEX'); return v === undefined || v === null || v === '' ? null : Number(v); } catch (_) { return null; } }).catch(() => null);
-  const s = await sdStudioCheck(tabId, channelId, au);
+  const before = new Set((await chrome.tabs.query({}).catch(() => [])).map((x) => x.id));
+  const created = []; const onC = (tb) => { if (tb && tb.id != null) created.push(tb.id); };
+  try { chrome.tabs.onCreated.addListener(onC); } catch (_) {}
+  let nt = null; let c = null;
+  try {
+    await sdTrustedClick(tabId, b.x, b.y);
+    for (let k = 0; k < 16 && !nt && !c; k++) {
+      await sleep(700);
+      const ts = await chrome.tabs.query({}).catch(() => []);
+      nt = ts.find((x) => x.id !== tabId && !before.has(x.id) && (x.openerTabId === tabId || created.includes(x.id) || /^https:\/\/www\.youtube\.com\/(channel_switcher|account)/.test(x.url || x.pendingUrl || ''))) || null;
+      if (!nt && k >= 2) c = await main(tabId, stPoint, ['ch', t.name, t.handle]).catch(() => null); // list shown in place
+    }
+  } finally { try { chrome.tabs.onCreated.removeListener(onC); } catch (_) {} }
+  if (nt) {
+    try {
+      const g = await sdGridWait(nt.id);
+      if (!g || !g.rows) return null;
+      const r = await sdListFind(nt.id, t, false);
+      if (!r || !r.best || r.best.x === null) return null;
+      await sdRowClick(nt.id, r.best);
+    } finally { await chrome.tabs.remove(nt.id).catch(() => {}); sdDbg.delete(nt.id); }
+  } else if (c) {
+    await sdTrustedClick(tabId, c.x, c.y);
+    await sleep(5000);
+  } else return null;
+  let s = await sdStudioCheck(tabId, channelId, null);
   if (!s.ok) return null; // verified: Studio's active channel id == target
+  const au = await main(tabId, () => { try { const v = window.ytcfg && window.ytcfg.get && window.ytcfg.get('SESSION_INDEX'); return v === undefined || v === null || v === '' ? null : Number(v); } catch (_) { return null; } }).catch(() => null);
   await sdAuSet(channelId, { au: au === null ? 0 : au, pageId: s.cfg.del || '' });
   return { ok: true, au, cfg: s.cfg };
 }
@@ -450,7 +589,7 @@ async function sdSwitchInStudio(tabId, channelId, hint) {
 // ---------- community post ----------
 // 1.8.0: switch youtube.com to the selected channel and VERIFY it, check the Posts page again right before posting, post, then read it back.
 async function sdCommunity(tabId, channelId, config) {
-  const sw = await sdSwitchTo(tabId, channelId, config);
+  const sw = await sdSwitchTo(tabId, channelId, config, `https://www.youtube.com/channel/${channelId}/posts`);
   if (!sw.ok) return sw;
   const postsUrl = `https://www.youtube.com/channel/${channelId}/posts` + (sw.au ? `?authuser=${sw.au}` : '');
   const href = await sdNav(tabId, postsUrl).catch(() => '');
@@ -458,7 +597,14 @@ async function sdCommunity(tabId, channelId, config) {
   await sleep(1500);
   // last gate before posting: still the same channel?
   const t = { id: channelId, name: sw.name, handle: sw.handle };
-  const w = await main(tabId, ytWho).catch(() => null); const m = sdMatch(w, t);
+  const w = await main(tabId, ytWho).catch(() => null); let m = sdMatch(w, t);
+  if (!m.ok && !/another channel/.test(m.why)) {
+    // 1.8.1: nothing readable on the Posts page (account menu blocked): re-read on the settings page, then back to Posts.
+    // The composer header name check in communityUi stays the final gate.
+    await sdNav(tabId, 'https://www.youtube.com/account').catch(() => '');
+    const w2 = await main(tabId, ytWho).catch(() => null); m = sdMatch(w2, t);
+    if (m.ok) { await sdNav(tabId, postsUrl).catch(() => ''); await sleep(1500); }
+  }
   if (!m.ok) return { ok: false, step: 'verify channel', error: `Post se pehle check fail: YouTube ab "${m.active || '?'}" par hai, "${sw.name || channelId}" par nahi. Post nahi kiya. / Last check before posting failed (${m.why}); nothing was posted.` };
   const r = await sdRun(tabId, communityUi, [config, channelId, { name: sw.name, handle: sw.handle }]);
   if (!r || !r.ok) return r || { ok: false, error: 'No result from the YouTube page.', step: 'run', retry: true };
