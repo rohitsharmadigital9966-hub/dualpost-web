@@ -674,7 +674,7 @@
       <div class="x-card x-stat"><span class="x-lab"><span class="x-chip x-chip--yt">YT</span> Total views (app uploads)</span><span class="x-fig">${fmtNum(ytViews)}</span><span class="x-tag">${statsAt ? 'Updated ' + fmtDate(statsAt) : 'Click Refresh views'}</span></div>
       <div class="x-card x-stat"><span class="x-lab"><span class="x-chip x-chip--fb">FB</span> Total views (app uploads)</span><span class="x-fig">${fmtNum(fbViews)}</span><span class="x-tag">${statsAt ? 'Updated ' + fmtDate(statsAt) : 'Click Refresh views'}</span></div>`;
     const recent = S.jobs.slice(0, 5);
-    $('dash-recent').innerHTML = recent.length ? recent.map((j) => `<div class="x-row">${thumbFor(j)}<div class="x-qrow-meta"><p class="x-rowtitle">${esc(j.title)}</p><p class="x-tiny">${j.file.isShort ? 'Short + Reel' : 'Video'} · ${esc(j.file.durationText || '')}</p>${window.DP170 ? DP170.studioMini(j) : ''}</div>${platChip(j, 'yt')}${platChip(j, 'fb')}<span class="x-tiny">${fmtDay(j.createdAt)}</span>${j.yt.videoId || j.fb.videoId ? `<button class="x-btn x-btn--sm" data-edit="${j.id}" title="Edit">✎</button>` : ''}<button class="x-btn x-btn--sm x-btn--danger" data-vdel="${j.id}" title="Delete">🗑</button></div>`).join('')
+    $('dash-recent').innerHTML = recent.length ? recent.map((j) => `<div class="x-row">${thumbFor(j)}<div class="x-qrow-meta"><p class="x-rowtitle">${esc(j.title)}</p><p class="x-tiny">${j.file.isShort ? 'Short + Reel' : 'Video'} · ${esc(j.file.durationText || '')}</p>${window.DP170 ? DP170.studioMini(j) : ''}</div>${platChip(j, 'yt')}${platChip(j, 'fb')}<span class="x-tiny">${fmtDay(j.createdAt)}</span>${copyLinkBtn(j)}${j.yt.videoId || j.fb.videoId ? `<button class="x-btn x-btn--sm" data-edit="${j.id}" title="Edit">✎</button>` : ''}<button class="x-btn x-btn--sm x-btn--danger" data-vdel="${j.id}" title="Delete">🗑</button></div>`).join('')
       : '<div class="x-empty">No uploads yet. <button class="x-btn x-btn--grad" data-go="upload" style="margin-left:8px">+ Upload your first video</button></div>';
   }
   async function refreshStats(btn) {
@@ -689,6 +689,9 @@
   $('q-prev').onclick = () => { S.weekStart.setDate(S.weekStart.getDate() - 7); renderQueue(); };
   $('q-next').onclick = () => { S.weekStart.setDate(S.weekStart.getDate() + 7); renderQueue(); };
   $('q-today').onclick = () => { S.weekStart = startOfWeek(new Date()); renderQueue(); };
+  // 1.9.6: copy-link button (youtu.be short link + Facebook link) for queue / dashboard rows
+  const linkText = (j) => [j.yt && j.yt.videoId ? 'https://youtu.be/' + j.yt.videoId : (j.yt && j.yt.url) || '', j.fb && j.fb.url || ''].filter(Boolean).join('\n');
+  const copyLinkBtn = (j) => { const t = linkText(j); return t ? `<button class="x-btn x-btn--sm" data-copy="${esc(t)}" title="${esc(t)}">🔗 Copy link</button>` : (['uploading', 'queued', 'waiting'].includes(j.status) ? '<button class="x-btn x-btn--sm" disabled title="YouTube gives the link when the upload finishes">🔗 Link after upload</button>' : ''); };
   function renderQueue() {
     const ws = new Date(S.weekStart); const we = new Date(ws); we.setDate(we.getDate() + 7);
     const days = [...Array(7)].map((_, i) => { const d = new Date(ws); d.setDate(d.getDate() + i); return d; });
@@ -715,6 +718,7 @@
       if (j.status === 'paused') btns.push(`<button class="x-btn x-btn--sm" data-qa="resume" data-id="${j.id}">▶ Resume</button>`);
       if (['failed', 'partial'].includes(j.status)) btns.push(`<button class="x-btn x-btn--grad x-btn--sm" data-qa="retry" data-id="${j.id}">↻ Retry</button>`);
       if (['yt', 'fb'].some((p) => j[p].errorAction === 'reconnect')) btns.push('<button class="x-btn x-btn--sm" data-go="accounts">Reconnect</button>');
+      { const cb = copyLinkBtn(j); if (cb) btns.unshift(cb); }
       if (j.status !== 'uploading') btns.push(`<button class="x-btn x-btn--sm x-btn--danger" data-qa="remove" data-id="${j.id}" title="Remove from queue">✕</button>`);
       return `<div class="x-row" style="align-items:flex-start">${thumbFor(j)}<div class="x-qrow-meta"><p class="x-rowtitle">${esc(j.title)}</p><p class="x-tiny">${j.publishAt ? 'Publish: ' + fmtDate(j.publishAt) : 'Publish now'} · ${j.source === 'watch' ? 'Watch folder' : j.source === 'bulk' ? 'Bulk' : 'Manual'} · ${esc(j.file.name)}${targetNames(j)}</p>${bars}${errs}</div><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${platChip(j, 'yt')}${platChip(j, 'fb')}${statusChip(j)}${btns.join('')}</div></div>`;
     }).join('') : '<div class="x-empty">The queue is empty. Scheduled and in-progress uploads appear here.</div>';

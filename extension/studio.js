@@ -1,4 +1,4 @@
-// DualPost Studio Helper 1.7.0: YouTube Studio steps that have no public API (end screen, cards, community post).
+// DualPost Studio Helper 1.7.3: YouTube Studio steps that have no public API (end screen, cards, community post).
 // Loaded by sw.js (importScripts). Everything runs in a minimized tab of the user's own signed-in Chrome; nothing leaves the PC.
 // The page sends { op|type: 'studio-endscreen' | 'studio-cards' | 'studio-community', channelId, videoId, config }.
 // Reply: { ok: true } | { ok: false, processing: true } | { ok: false, error, step, retry? }.
@@ -413,7 +413,7 @@ async function studioUi(kind, cfg, videoId) {
   }
   async function save(label) {
     const btn = await waitFor(() => findBtn(/^save$/i, topDialog() || document), 8000);
-    if (!btn) return fail(label, 'The Save button was not found (nothing changed?).');
+    if (!btn) { const g = findBtn(/^save$/i, topDialog() || document, { allowDisabled: true }); return fail(label, (g ? 'Save stayed greyed: Studio saw no change.' : 'The Save button was not found.') + seen()); }
     click(btn); await sleep(3000);
     const err = all().find((el) => vis(el) && /^ytcp-toast|tp-yt-paper-toast/i.test(el.tagName) && /(error|couldn|can't|failed)/i.test(txt(el)));
     if (err) return fail(label, 'Studio: ' + txt(err).slice(0, 200), { retry: true });
@@ -431,65 +431,113 @@ async function studioUi(kind, cfg, videoId) {
   }
   await sleep(700);
 
+  // what is on screen, for error messages (so a failure tells us what Studio showed)
+  const seen = (scope) => { const t = [...new Set(all(scope || topDialog() || document).filter((el) => el.matches && el.matches(CLICKABLE) && vis(el)).map((el) => txt(el).slice(0, 40)).filter((x) => x && x.length > 1))].slice(0, 14); return t.length ? ' [Studio showed: ' + t.join(' | ') + ']' : ''; };
+  // 1.7.3: open a row of the details page ("End screen" / "Cards"): the pencil / row button, not the left menu
+  async function openRow(re) {
+    const cand = await waitFor(() => {
+      const btn = all().filter((el) => el.matches && el.matches(CLICKABLE) && vis(el) && re.test(txt(el)) && txt(el).length < 90 && !/^a$/i.test(el.tagName)).sort((a, b) => txt(a).length - txt(b).length)[0];
+      if (btn) return btn;
+      const lab = all().filter((el) => vis(el) && el.children.length === 0 && re.test((el.textContent || '').trim()) && (el.textContent || '').trim().length < 30)[0];
+      if (!lab) return null;
+      let row = lab; for (let i = 0; i < 5 && row.parentElement; i++) { row = row.parentElement; const b = all(row).find((x) => x.matches && x.matches('ytcp-icon-button, button, [role=button], ytcp-button') && vis(x)); if (b) return b; }
+      return lab;
+    }, 12000);
+    return cand;
+  }
+  const esNorm = (c) => {
+    if (!c) return {};
+    if (c.mode === 'import') return c;
+    if (c.template === 'best') return { mode: 'template', template: 'v1s', videos: [{ pick: 'best' }] };
+    if (c.template === 'video') return { mode: 'template', template: 'v1s', videos: [{ pick: 'specific', id: c.videoId, title: c.title }] };
+    if (c.template === 'playlist') return { mode: 'template', template: 'p1s', videos: [], playlistId: c.playlistId, plTitle: c.plTitle || c.title };
+    return { ...c, videos: c.videos || [] };
+  };
+  const ES_NAME = (p) => ({ best: 'Best for viewer', recent: 'Most recent upload', specific: 'Choose specific video' })[p] || p;
+  const TPL = { v1s: /^1 video,? 1 subscribe$/i, v2: /^2 videos$/i, v2s: /^2 videos,? 1 subscribe$/i, v1p1s: /^1 video,? 1 playlist,? 1 subscribe$/i, p1s: /^1 playlist,? 1 subscribe$/i };
+  const TPL_NAME = { v1s: '1 video, 1 subscribe', v2: '2 videos', v2s: '2 videos, 1 subscribe', v1p1s: '1 video, 1 playlist, 1 subscribe', p1s: '1 playlist, 1 subscribe' };
+
   if (kind === 'endscreen') {
-    const open = await waitFor(() => findBtn(/end ?screen/i, document, { allowDisabled: true }) || all().find((el) => /endscreen/i.test(el.id || '') && vis(el)), 12000);
-    if (!open) return fail('end screen button', 'The "End screen" option was not found on the details page.');
+    const C = esNorm(cfg);
+    const open = await openRow(/^(edit )?end ?screens?\b/i) || await waitFor(() => findBtn(/end ?screen/i, document, { allowDisabled: true }) || all().find((el) => /endscreen/i.test(el.id || '') && vis(el)), 4000);
+    if (!open) return fail('end screen button', 'The "End screen" option was not found on the details page.' + seen(document));
     if (disabled(open) || procText.test(txt(open.closest('[class*=row], ytcp-form-input-container, div') || open))) return { ok: false, processing: true, error: 'Video still processing.' };
-    click(open);
+    await clickAt(open);
     const editor = await waitFor(() => topDialog() && (findBtn(/import from video/i, topDialog()) || findBtn(/^\s*(\+\s*)?element$/i, topDialog()) || /end screen/i.test(txt(topDialog())) ? topDialog() : null), 20000);
-    if (!editor) { const body = document.body.innerText || ''; if (procText.test(body)) return { ok: false, processing: true, error: 'Video still processing.' }; return fail('end screen editor', 'The end screen editor did not open.'); }
+    if (!editor) { const body = document.body.innerText || ''; if (procText.test(body)) return { ok: false, processing: true, error: 'Video still processing.' }; return fail('end screen editor', 'The end screen editor did not open.' + seen(document)); }
     await sleep(1500);
     if (procText.test(txt(editor)) && !findBtn(/import from video/i, editor)) return { ok: false, processing: true, error: 'Video still processing.' };
-    if (cfg.mode === 'import') {
-      const imp = findBtn(/import from video/i, editor); if (!imp) return fail('import', '"Import from video" was not found in the end screen editor.');
+    let useTpl = C.mode !== 'import'; let T = C; let note = '';
+    if (C.mode === 'import') {
+      const imp = findBtn(/import from video/i, editor); if (!imp) return fail('import', '"Import from video" was not found in the end screen editor.' + seen(editor));
       click(imp);
-      const e = await pickInDialog({ id: cfg.videoId, title: cfg.title }, false, 'import: choose video'); if (e) return e;
-    } else {
-      // templates: best = 1 video (Best for viewer) + subscribe, video = 1 video (specific) + subscribe, playlist = 1 playlist + subscribe
-      const tplRe = cfg.template === 'playlist' ? /1 playlist,? ?1 subscribe|playlist.*subscribe/i : /1 video,? ?1 subscribe/i;
-      const tpl = await waitFor(() => findBtn(tplRe, editor) || all(editor).find((el) => vis(el) && tplRe.test(txt(el)) && txt(el).length < 60), 8000);
-      if (!tpl) return fail('template', `The template "${cfg.template === 'playlist' ? '1 playlist, 1 subscribe' : '1 video, 1 subscribe'}" was not found.`);
+      const e = await pickInDialog({ id: C.videoId, title: C.title }, false, 'import: choose video'); if (e) return e;
+      await sleep(1500);
+      const noEs = all().find((el) => vis(el) && /does not have end ?screens|no end ?screens to import/i.test((el.innerText || el.textContent || '')) && (el.innerText || '').length < 200);
+      if (noEs) {
+        const d = topDialog(); const x = d && (findBtn(/^(close|cancel)$/i, d) || all(d).find((b) => b.matches && b.matches('ytcp-icon-button, [aria-label*=lose i]') && vis(b)));
+        if (x) { click(x); await sleep(1200); }
+        useTpl = true; T = { mode: 'template', template: 'v1s', videos: [{ pick: 'best' }] }; note = 'That video has no end screen, so "1 video, 1 subscribe" (Best for viewer) was used.';
+      }
+    }
+    if (useTpl) {
+      const k = TPL[T.template] ? T.template : 'v1s'; const re = TPL[k];
+      const ed = topDialog() || editor;
+      const tpl = await waitFor(() => all(ed).filter((el) => vis(el) && re.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()))[0], 8000);
+      if (!tpl) return fail('template', `The template "${TPL_NAME[k]}" was not found.` + seen(ed));
       await clickTile(tpl); await sleep(2000);
       if (!findBtn(/^save$/i, document) && !findBtn(/^undo$/i, document)) { await clickTile(tpl, true); await sleep(2000); }
-      if (cfg.template === 'best' || cfg.template === 'video') {
-        const el = all(editor).find((x) => vis(x) && /^(ytve-endscreen-element|ytve-element)/i.test(x.tagName) && /video/i.test(txt(x))) || findBtn(/^(video|most recent upload|best for viewer)/i, editor)
-          || all(editor).filter((x) => vis(x) && /^(video|most recent upload|best for viewer)$/i.test(txt(x))).pop();
-        if (el) { await clickAt(el); await sleep(1500); }
-        if (cfg.template === 'best') { const r = findBtn(/best for viewer/i, topDialog() || editor); if (r) { click(r); await sleep(800); } }
-        else {
-          const r = findBtn(/choose specific video/i, topDialog() || editor); if (!r) return fail('template video', '"Choose specific video" was not found.');
-          click(r); await sleep(1200);
-          const e = await pickInDialog({ id: cfg.videoId, title: cfg.title }, false, 'template: choose video'); if (e) return e;
-        }
-      } else if (cfg.template === 'playlist' && cfg.playlistId) {
-        const el = all(editor).find((x) => vis(x) && /^(ytve-endscreen-element|ytve-element)/i.test(x.tagName) && /playlist/i.test(txt(x)));
-        if (el) { click(el); await sleep(1200); }
-        const r = findBtn(/choose (a |specific )?playlist|select playlist|change playlist/i, topDialog() || editor);
-        if (r) { click(r); await sleep(1200); const e = await pickInDialog({ id: cfg.playlistId, title: cfg.title }, true, 'template: choose playlist'); if (e) return e; }
+      if (!findBtn(/^save$/i, document) && !findBtn(/^undo$/i, document)) return fail('template', `Clicked "${TPL_NAME[k]}" but Studio did not add it.` + seen(ed));
+      // video elements: Best for viewer / Most recent upload / Choose specific video
+      const vids = T.videos || [];
+      const velems = () => all(topDialog() || ed).filter((x) => vis(x) && /^(ytve-endscreen-element|ytve-element|ytve-endscreen-editor-element)/i.test(x.tagName) && /video|recent|best for viewer/i.test(txt(x)) && !/playlist|subscribe/i.test(txt(x)));
+      for (let i = 0; i < vids.length; i++) {
+        const v = vids[i]; const els = velems();
+        const el = els[i] || (i === 0 ? findBtn(/^(video|most recent upload|best for viewer)/i, topDialog() || ed) : null);
+        if (!el) { if (v.pick === 'best' || v.pick === 'recent') continue; return fail(`end screen video ${i + 1}`, 'Could not open the video element.' + seen()); }
+        await clickAt(el); await sleep(1500);
+        const lab = { best: /best for viewer/i, recent: /most recent upload/i, specific: /choose specific video/i }[v.pick || 'best'];
+        const r = findBtn(lab, topDialog() || ed) || all(topDialog() || ed).find((x) => vis(x) && lab.test(txt(x)) && txt(x).length < 60);
+        if (!r) { if (v.pick === 'specific') return fail(`end screen video ${i + 1}`, `"${ES_NAME(v.pick)}" was not found.` + seen()); continue; }
+        await clickAt(r); await sleep(1000);
+        if (v.pick === 'specific') { const e = await pickInDialog({ id: v.id, title: v.title }, false, `end screen video ${i + 1}: choose video`); if (e) return e; }
+      }
+      if ((k === 'v1p1s' || k === 'p1s') && T.playlistId) {
+        const el = all(topDialog() || ed).find((x) => vis(x) && /^(ytve-endscreen-element|ytve-element|ytve-endscreen-editor-element)/i.test(x.tagName) && /playlist/i.test(txt(x)));
+        if (el) { await clickAt(el); await sleep(1200); }
+        const r = findBtn(/choose (a |specific )?playlist|select playlist|change playlist/i, topDialog() || ed);
+        if (r) { click(r); await sleep(1200); const e = await pickInDialog({ id: T.playlistId, title: T.plTitle || T.title }, true, 'end screen: choose playlist'); if (e) return e; }
+        else return fail('end screen playlist', '"Choose playlist" was not found.' + seen());
       }
     }
     const e = await save('end screen save'); if (e) return e;
-    return { ok: true };
+    return { ok: true, note };
   }
 
   if (kind === 'cards') {
     const cards = (cfg.cards || []).slice(0, 5); if (!cards.length) return { ok: true, note: 'No cards.' };
-    const open = await waitFor(() => findBtn(/^\s*cards?\b/i, document, { allowDisabled: true }) || all().find((el) => /cards?-button|info-?cards/i.test(el.id || '') && vis(el)), 12000);
-    if (!open) return fail('cards button', 'The "Cards" option was not found on the details page.');
+    const before = topDialog();
+    const open = await openRow(/^(edit )?cards?\b/i) || await waitFor(() => all().find((el) => /cards?-button|info-?cards/i.test(el.id || '') && vis(el)), 4000);
+    if (!open) return fail('cards button', 'The "Cards" option was not found on the details page.' + seen(document));
     if (disabled(open)) return { ok: false, processing: true, error: 'Video still processing.' };
-    click(open);
-    const editor = await waitFor(() => { const d = topDialog(); return d && /cards?/i.test(txt(d)) && findBtn(/^\s*(\+\s*)?video\b/i, d) ? d : null; }, 20000);
-    if (!editor) { if (procText.test(document.body.innerText || '')) return { ok: false, processing: true, error: 'Video still processing.' }; return fail('cards editor', 'The cards editor did not open.'); }
+    await clickAt(open);
+    const ADD = { video: /^\s*(\+\s*)?video\b/i, playlist: /^\s*(\+\s*)?playlist\b/i };
+    const editor = await waitFor(() => { const d = topDialog(); return d && d !== before && /cards?/i.test(txt(d)) && (findBtn(ADD.video, d) || all(d).some((x) => vis(x) && /^video$/i.test((x.textContent || '').trim()))) ? d : null; }, 25000);
+    if (!editor) { if (procText.test(document.body.innerText || '')) return { ok: false, processing: true, error: 'Video still processing.' }; return fail('cards editor', 'The cards editor did not open.' + seen(document)); }
+    await sleep(1200);
     for (const [i, c] of cards.entries()) {
-      const add = findBtn(c.type === 'playlist' ? /^\s*(\+\s*)?playlist\b/i : /^\s*(\+\s*)?video\b/i, editor);
-      if (!add) return fail(`card ${i + 1}`, `The "${c.type}" card button was not found.`);
-      click(add); await sleep(1200);
+      const re = ADD[c.type === 'playlist' ? 'playlist' : 'video'];
+      const ed = topDialog() || editor;
+      const add = findBtn(re, ed) || all(ed).filter((x) => vis(x) && re.test((x.textContent || '').trim()) && (x.textContent || '').trim().length < 40)[0];
+      if (!add) return fail(`card ${i + 1}`, `The "${c.type}" card button was not found.` + seen(ed));
+      await clickAt(add); await sleep(1500);
       const e = await pickInDialog({ id: c.id, title: c.title }, c.type === 'playlist', `card ${i + 1}: choose ${c.type}`); if (e) return e;
-      // start time: the timestamp box of the card just added (the last visible one)
+      await sleep(1000);
       const s = secs(c.start);
-      const boxes = all(editor).filter((el) => el.tagName === 'INPUT' && vis(el) && (/time|start/i.test((el.getAttribute('aria-label') || '') + ' ' + (el.id || '') + ' ' + (el.className || '')) || /^\d+:\d{2}(:\d{2})?$/.test(el.value || '')));
+      const ed2 = topDialog() || editor;
+      const boxes = all(ed2).filter((el) => el.tagName === 'INPUT' && vis(el) && (/time|start/i.test((el.getAttribute('aria-label') || '') + ' ' + (el.id || '') + ' ' + (el.className || '')) || /^\d+:\d{2}(:\d{2})?(\.\d+)?$/.test(el.value || '')));
       const box = boxes[boxes.length - 1];
-      if (box) { setVal(box, clock(s)); box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true })); box.blur(); await sleep(600); }
+      if (box) { await clickAt(box); box.focus(); box.select && box.select(); if (!(await trustedType(clock(s), true))) { setVal(box, clock(s)); box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true })); } box.blur(); await sleep(700); }
     }
     const e = await save('cards save'); if (e) return e;
     return { ok: true };
