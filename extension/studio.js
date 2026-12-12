@@ -412,8 +412,11 @@ async function studioUi(kind, cfg, videoId) {
     return null;
   }
   async function save(label) {
-    const btn = await waitFor(() => findBtn(/^save$/i, topDialog() || document), 8000);
-    if (!btn) { const g = findBtn(/^save$/i, topDialog() || document, { allowDisabled: true }); return fail(label, (g ? 'Save stayed greyed: Studio saw no change.' : 'The Save button was not found.') + seen()); }
+    // 1.7.4: Save may carry aria-label "Save" (txt = "Save Save") and may sit outside topDialog(): look everywhere, prefer the last (top-most) one
+    const isSave = (el) => el.matches && el.matches(CLICKABLE) && vis(el) && (/^save$/i.test((el.innerText || el.textContent || '').trim()) || /^save$/i.test((el.getAttribute('aria-label') || '').trim()));
+    const pickSave = (en) => { const L = all(document).filter((el) => isSave(el) && (!en || !disabled(el))); const d = topDialog(); const inD = d ? L.filter((el) => d.contains(el) || (el.getRootNode && d.contains(el.getRootNode().host || null))) : []; const C = inD.length ? inD : L; return C[C.length - 1] || null; };
+    const btn = await waitFor(() => pickSave(true), 8000);
+    if (!btn) { const g = pickSave(false); return fail(label, (g ? 'Save stayed greyed: Studio saw no change.' : 'The Save button was not found.') + seen()); }
     click(btn); await sleep(3000);
     const err = all().find((el) => vis(el) && /^ytcp-toast|tp-yt-paper-toast/i.test(el.tagName) && /(error|couldn|can't|failed)/i.test(txt(el)));
     if (err) return fail(label, 'Studio: ' + txt(err).slice(0, 200), { retry: true });
@@ -432,7 +435,7 @@ async function studioUi(kind, cfg, videoId) {
   await sleep(700);
 
   // what is on screen, for error messages (so a failure tells us what Studio showed)
-  const seen = (scope) => { const t = [...new Set(all(scope || topDialog() || document).filter((el) => el.matches && el.matches(CLICKABLE) && vis(el)).map((el) => txt(el).slice(0, 40)).filter((x) => x && x.length > 1))].slice(0, 14); return t.length ? ' [Studio showed: ' + t.join(' | ') + ']' : ''; };
+  const seen = (scope) => { const sc0 = scope || topDialog() || document; const pool = all(sc0).some((el) => el.matches && el.matches(CLICKABLE) && vis(el)) ? sc0 : document; const t = [...new Set(all(pool).filter((el) => el.matches && el.matches(CLICKABLE) && vis(el)).map((el) => txt(el).slice(0, 40)).filter((x) => x && x.length > 1))].slice(0, 14); return t.length ? ' [Studio showed: ' + t.join(' | ') + ']' : ''; };
   // 1.7.3: open a row of the details page ("End screen" / "Cards"): the pencil / row button, not the left menu
   async function openRow(re) {
     const cand = await waitFor(() => {
@@ -483,27 +486,28 @@ async function studioUi(kind, cfg, videoId) {
     if (useTpl) {
       const k = TPL[T.template] ? T.template : 'v1s'; const re = TPL[k];
       const ed = topDialog() || editor;
+      const ESD = () => { const ds = all().filter((el) => el.matches && el.matches('tp-yt-paper-dialog, ytcp-dialog, [role=dialog], ytve-modal-host') && vis(el)).reverse(); return ds.find((d) => /end ?screen/i.test((d.innerText || '').slice(0, 400)) && findBtn(/undo|element/i, d, { allowDisabled: true })) || topDialog() || ed; };
       const tpl = await waitFor(() => all(ed).filter((el) => vis(el) && re.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()))[0], 8000);
       if (!tpl) return fail('template', `The template "${TPL_NAME[k]}" was not found.` + seen(ed));
       await clickTile(tpl); await sleep(2000);
-      if (!findBtn(/^save$/i, document) && !findBtn(/^undo$/i, document)) { await clickTile(tpl, true); await sleep(2000); }
-      if (!findBtn(/^save$/i, document) && !findBtn(/^undo$/i, document)) return fail('template', `Clicked "${TPL_NAME[k]}" but Studio did not add it.` + seen(ed));
+      if (!findBtn(/^(save|save save)$/i, document) && !findBtn(/^(undo|undo undo)$/i, document)) { await clickTile(tpl, true); await sleep(2000); }
+      if (!findBtn(/^(save|save save)$/i, document) && !findBtn(/^(undo|undo undo)$/i, document)) return fail('template', `Clicked "${TPL_NAME[k]}" but Studio did not add it.` + seen(ed));
       // video elements: Best for viewer / Most recent upload / Choose specific video
       const vids = T.videos || [];
-      const velems = () => all(topDialog() || ed).filter((x) => vis(x) && /^(ytve-endscreen-element|ytve-element|ytve-endscreen-editor-element)/i.test(x.tagName) && /video|recent|best for viewer/i.test(txt(x)) && !/playlist|subscribe/i.test(txt(x)));
+      const velems = () => all(ESD()).filter((x) => vis(x) && /^(ytve-endscreen-element|ytve-element|ytve-endscreen-editor-element)/i.test(x.tagName) && /video|recent|best for viewer/i.test(txt(x)) && !/playlist|subscribe/i.test(txt(x)));
       for (let i = 0; i < vids.length; i++) {
         const v = vids[i]; const els = velems();
         // 1.7.4: the timeline rows under Undo ("Video: ..." bars, one per element) are the reliable handles
-        const bars = () => { const d = topDialog() || ed; const u = findBtn(/^undo$/i, d, { allowDisabled: true }); const top = u ? u.getBoundingClientRect().bottom : 0;
+        const bars = () => { const d = ESD(); const u = findBtn(/^(undo|undo undo)$/i, d, { allowDisabled: true }); const top = u ? u.getBoundingClientRect().bottom : 0;
           const L = all(d).filter((x) => vis(x) && /^video:/i.test((x.innerText || '').trim()) && (x.innerText || '').length < 220 && x.getBoundingClientRect().top > top && ![...(x.children || [])].some((c) => /^video:/i.test((c.innerText || '').trim())));
           const out = []; for (const x of L.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)) { const t = x.getBoundingClientRect().top; if (!out.some((o) => Math.abs(o.getBoundingClientRect().top - t) < 8)) out.push(x); } return out; };
         const bl = bars();
-        const el = bl[i] || els[i] || (i === 0 ? findBtn(/^(video|most recent upload|best for viewer)/i, topDialog() || ed) : null);
+        const el = bl[i] || els[i] || (i === 0 ? findBtn(/^(video|most recent upload|best for viewer)/i, ESD()) : null);
         if (!el) { if (v.pick === 'best' || v.pick === 'recent') continue; esErr = esErr || `end screen video ${i + 1}: could not open the video element.`; continue; }
         await clickAt(el); await sleep(1500);
         let pick = v.pick || 'best';
         const labOf = (pk) => ({ best: /best for viewer/i, recent: /most recent upload/i, specific: /choose specific video|^video:/i })[pk];
-        const findOpt = (pk) => { const lab = labOf(pk); const d = topDialog() || ed; const u = findBtn(/^undo$/i, d, { allowDisabled: true }); const lim = u ? u.getBoundingClientRect().top : 1e9;
+        const findOpt = (pk) => { const lab = labOf(pk); const d = ESD(); const u = findBtn(/^(undo|undo undo)$/i, d, { allowDisabled: true }); const lim = u ? u.getBoundingClientRect().top : 1e9;
           return all(d).find((x) => vis(x) && x.matches && x.matches('tp-yt-paper-radio-button, [role=radio], ytcp-ve, label') && lab.test(txt(x)) && txt(x).length < 200 && x.getBoundingClientRect().top < lim) || findBtn(lab, d); };
         let r = findOpt(pick);
         if (pick === 'recent' && (!r || disabled(r) || /disabled/i.test(r.className || '') || r.getAttribute('aria-disabled') === 'true')) { pick = 'best'; r = findOpt('best'); esNote += ` Video ${i + 1}: "Most recent upload" is greyed in Studio, used Best for viewer.`; }
@@ -512,14 +516,14 @@ async function studioUi(kind, cfg, videoId) {
         if (pick === 'specific') {
           // a radio "Video: <title>" already holding a video opens the picker through its pencil
           const dNow = topDialog(); if (!dNow || dNow === ed || dNow === editor) { const pen = r.parentElement && all(r.parentElement).find((x) => vis(x) && x.matches && x.matches('ytcp-icon-button, tp-yt-iron-icon, [aria-label*=edit i]')); if (pen) { await clickAt(pen); await sleep(1200); } }
-          const e = await pickInDialog({ id: v.id, title: v.title }, false, `end screen video ${i + 1}: choose video`); if (e) { esErr = esErr || (e.error || `end screen video ${i + 1}: choose video failed`); const d = topDialog(); const c = d && findBtn(/^(close|cancel)$/i, d); if (c && !findBtn(/^undo$/i, d, { allowDisabled: true })) { click(c); await sleep(1000); } }
+          const e = await pickInDialog({ id: v.id, title: v.title }, false, `end screen video ${i + 1}: choose video`); if (e) { esErr = esErr || (e.error || `end screen video ${i + 1}: choose video failed`); const d = topDialog(); const c = d && findBtn(/^(close|cancel)$/i, d); if (c && !findBtn(/^(undo|undo undo)$/i, d, { allowDisabled: true })) { click(c); await sleep(1000); } }
         }
         await sleep(800);
       }
       if ((k === 'v1p1s' || k === 'p1s') && T.playlistId) {
-        const el = all(topDialog() || ed).find((x) => vis(x) && /^(ytve-endscreen-element|ytve-element|ytve-endscreen-editor-element)/i.test(x.tagName) && /playlist/i.test(txt(x)));
+        const el = all(ESD()).find((x) => vis(x) && /^(ytve-endscreen-element|ytve-element|ytve-endscreen-editor-element)/i.test(x.tagName) && /playlist/i.test(txt(x)));
         if (el) { await clickAt(el); await sleep(1200); }
-        const r = findBtn(/choose (a |specific )?playlist|select playlist|change playlist/i, topDialog() || ed);
+        const r = findBtn(/choose (a |specific )?playlist|select playlist|change playlist/i, ESD());
         if (r) { click(r); await sleep(1200); const e = await pickInDialog({ id: T.playlistId, title: T.plTitle || T.title }, true, 'end screen: choose playlist'); if (e) return e; }
         else return fail('end screen playlist', '"Choose playlist" was not found.' + seen());
       }
