@@ -168,22 +168,57 @@ async function sdOpenChannel(tabId, channelId) {
   // 1.7.7: brand / other channels: find the channel in YouTube's own account switcher, switch to it (authuser + pageid), then open Studio again
   try {
     await sdNav(tabId, 'https://www.youtube.com/account');
-    const hits = await main(tabId, swFind, [channelId]).catch(() => null);
-    for (const h of (hits || [])) {
+    let hits = await main(tabId, swFind, [channelId]).catch(() => null);
+    hits = Array.isArray(hits) ? hits : [];
+    // 1.7.8: the "All channels" list on youtube.com/account: click the selected channel like the user does
+    if (!hits.length) {
+      for (let k = 0; k < 10 && !hits.length; k++) {
+        const pt = await main(tabId, swPoint, [channelId]).catch(() => null);
+        if (pt && pt.x != null) { await sdTrustedClick(tabId, pt.x, pt.y).catch(() => {}); await sleep(4000); const si = await main(tabId, () => { try { const v = window.ytcfg && window.ytcfg.get && window.ytcfg.get('SESSION_INDEX'); return v == null ? null : Number(v); } catch (_) { return null; } }).catch(() => null); hits.push({ au: si != null ? si : pt.au, pageId: '', clicked: true }); break; }
+        await sleep(700);
+      }
+    }
+    for (const h of hits) {
       const next = `/channel/${channelId}`;
-      await sdNav(tabId, `https://www.youtube.com/signin?action_handle_signin=true&authuser=${h.au}${h.pageId ? '&pageid=' + encodeURIComponent(h.pageId) : ''}&skip_identity_prompt=true&next=${encodeURIComponent(next)}`).catch(() => '');
-      const href = await sdNav(tabId, `https://studio.youtube.com/channel/${channelId}?authuser=${h.au}`).catch(() => '');
+      if (!h.clicked) await sdNav(tabId, `https://www.youtube.com/signin?action_handle_signin=true&authuser=${h.au}${h.pageId ? '&pageid=' + encodeURIComponent(h.pageId) : ''}&skip_identity_prompt=true&next=${encodeURIComponent(next)}`).catch(() => '');
+      const href = await sdNav(tabId, `https://studio.youtube.com/channel/${channelId}` + (h.au == null ? '' : `?authuser=${h.au}`)).catch(() => '');
       if (isLoginUrl(href)) continue;
       let cfg = null;
       for (let k = 0; k < 20 && !(cfg && cfg.key); k++) { cfg = await main(tabId, pageCfg).catch(() => null); if (!(cfg && cfg.key)) await sleep(400); }
       if (!cfg || !cfg.key || (cfg.ch && cfg.ch !== channelId)) continue;
       const bad = await main(tabId, () => /don.t have permission to view this page/i.test(document.body ? document.body.innerText : '')).catch(() => false);
       if (bad) continue;
-      sdAuSet(channelId, h.au);
+      if (h.au != null) sdAuSet(channelId, h.au);
       return { ok: true, au: h.au, cfg: { ...cfg, del: cfg.del || h.pageId || '' } };
     }
   } catch (_) {}
   return { ok: false, error: 'This channel could not be opened in YouTube Studio in this Chrome. Sign in with the Google account that owns or manages it.' + (last ? ` [${String(last).slice(0, 80)}]` : ''), step: 'open channel' };
+}
+// runs on youtube.com/account (MAIN world): finds this channel's row in "All channels" (by its name / @handle) and returns where to click
+async function swPoint(channelId) {
+  if (!window.__dpChName) {
+    try { const t = await (await fetch('/channel/' + channelId, { credentials: 'omit' })).text();
+      const n = (t.match(/<meta property="og:title" content="([^"]*)"/) || [])[1] || '';
+      const hd = (t.match(/"canonicalBaseUrl":"\/(@[^"]+)"/) || t.match(/"vanityChannelUrl":"https?:\/\/www\.youtube\.com\/(@[^"]+)"/) || [])[1] || '';
+      const d = document.createElement('textarea'); d.innerHTML = n; window.__dpChName = { name: d.value.trim(), handle: decodeURIComponent(hd).toLowerCase() };
+    } catch (_) { window.__dpChName = { name: '', handle: '' }; }
+  }
+  const { name, handle } = window.__dpChName; if (!name && !handle) return null;
+  const rows = [...document.querySelectorAll('ytd-account-item-renderer, ytd-channel-switcher-page-renderer a, ytd-compact-link-renderer, a, tp-yt-paper-item, [role="link"], [role="menuitem"]')];
+  let best = null;
+  for (const el of rows) {
+    const tx = (el.innerText || '').trim(); if (!tx || tx.length > 300) continue;
+    const lines = tx.split('\n').map((x) => x.trim().toLowerCase());
+    const hit = (handle && lines.includes(handle)) || (name && lines[0] === name.toLowerCase());
+    if (!hit) continue;
+    const r = el.getBoundingClientRect(); if (!r.width || !r.height) continue;
+    if (!best || r.width * r.height < best.a) best = { el, a: r.width * r.height, r };
+  }
+  if (!best) return null;
+  best.el.scrollIntoView({ block: 'center' }); await new Promise((z) => setTimeout(z, 400));
+  const r = best.el.getBoundingClientRect();
+  let au = null; try { const js = JSON.stringify(best.el.data || (best.el.__data && best.el.__data.data) || {}); const m = js.match(/authuser=(\d+)/); if (m) au = Number(m[1]); } catch (_) {}
+  return { x: Math.round(r.left + Math.min(60, r.width / 2)), y: Math.round(r.top + r.height / 2), au, name };
 }
 // runs in youtube.com (MAIN world): list the identities of every signed-in Google account and return the ones for this channel
 async function swFind(channelId) {
