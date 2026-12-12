@@ -467,7 +467,7 @@ async function studioUi(kind, cfg, videoId) {
     if (!editor) { const body = document.body.innerText || ''; if (procText.test(body)) return { ok: false, processing: true, error: 'Video still processing.' }; return fail('end screen editor', 'The end screen editor did not open.' + seen(document)); }
     await sleep(1500);
     if (procText.test(txt(editor)) && !findBtn(/import from video/i, editor)) return { ok: false, processing: true, error: 'Video still processing.' };
-    let useTpl = C.mode !== 'import'; let T = C; let note = '';
+    let useTpl = C.mode !== 'import'; let T = C; let note = ''; let esErr = ''; let esNote = '';
     if (C.mode === 'import') {
       const imp = findBtn(/import from video/i, editor); if (!imp) return fail('import', '"Import from video" was not found in the end screen editor.' + seen(editor));
       click(imp);
@@ -493,14 +493,28 @@ async function studioUi(kind, cfg, videoId) {
       const velems = () => all(topDialog() || ed).filter((x) => vis(x) && /^(ytve-endscreen-element|ytve-element|ytve-endscreen-editor-element)/i.test(x.tagName) && /video|recent|best for viewer/i.test(txt(x)) && !/playlist|subscribe/i.test(txt(x)));
       for (let i = 0; i < vids.length; i++) {
         const v = vids[i]; const els = velems();
-        const el = els[i] || (i === 0 ? findBtn(/^(video|most recent upload|best for viewer)/i, topDialog() || ed) : null);
-        if (!el) { if (v.pick === 'best' || v.pick === 'recent') continue; return fail(`end screen video ${i + 1}`, 'Could not open the video element.' + seen()); }
+        // 1.7.4: the timeline rows under Undo ("Video: ..." bars, one per element) are the reliable handles
+        const bars = () => { const d = topDialog() || ed; const u = findBtn(/^undo$/i, d, { allowDisabled: true }); const top = u ? u.getBoundingClientRect().bottom : 0;
+          const L = all(d).filter((x) => vis(x) && /^video:/i.test((x.innerText || '').trim()) && (x.innerText || '').length < 220 && x.getBoundingClientRect().top > top && ![...(x.children || [])].some((c) => /^video:/i.test((c.innerText || '').trim())));
+          const out = []; for (const x of L.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)) { const t = x.getBoundingClientRect().top; if (!out.some((o) => Math.abs(o.getBoundingClientRect().top - t) < 8)) out.push(x); } return out; };
+        const bl = bars();
+        const el = bl[i] || els[i] || (i === 0 ? findBtn(/^(video|most recent upload|best for viewer)/i, topDialog() || ed) : null);
+        if (!el) { if (v.pick === 'best' || v.pick === 'recent') continue; esErr = esErr || `end screen video ${i + 1}: could not open the video element.`; continue; }
         await clickAt(el); await sleep(1500);
-        const lab = { best: /best for viewer/i, recent: /most recent upload/i, specific: /choose specific video/i }[v.pick || 'best'];
-        const r = findBtn(lab, topDialog() || ed) || all(topDialog() || ed).find((x) => vis(x) && lab.test(txt(x)) && txt(x).length < 60);
-        if (!r) { if (v.pick === 'specific') return fail(`end screen video ${i + 1}`, `"${ES_NAME(v.pick)}" was not found.` + seen()); continue; }
+        let pick = v.pick || 'best';
+        const labOf = (pk) => ({ best: /best for viewer/i, recent: /most recent upload/i, specific: /choose specific video|^video:/i })[pk];
+        const findOpt = (pk) => { const lab = labOf(pk); const d = topDialog() || ed; const u = findBtn(/^undo$/i, d, { allowDisabled: true }); const lim = u ? u.getBoundingClientRect().top : 1e9;
+          return all(d).find((x) => vis(x) && x.matches && x.matches('tp-yt-paper-radio-button, [role=radio], ytcp-ve, label') && lab.test(txt(x)) && txt(x).length < 200 && x.getBoundingClientRect().top < lim) || findBtn(lab, d); };
+        let r = findOpt(pick);
+        if (pick === 'recent' && (!r || disabled(r) || /disabled/i.test(r.className || '') || r.getAttribute('aria-disabled') === 'true')) { pick = 'best'; r = findOpt('best'); esNote += ` Video ${i + 1}: "Most recent upload" is greyed in Studio, used Best for viewer.`; }
+        if (!r) { if (pick === 'specific') esErr = esErr || `end screen video ${i + 1}: "${ES_NAME(pick)}" was not found.` + seen(); continue; }
         await clickAt(r); await sleep(1000);
-        if (v.pick === 'specific') { const e = await pickInDialog({ id: v.id, title: v.title }, false, `end screen video ${i + 1}: choose video`); if (e) return e; }
+        if (pick === 'specific') {
+          // a radio "Video: <title>" already holding a video opens the picker through its pencil
+          const dNow = topDialog(); if (!dNow || dNow === ed || dNow === editor) { const pen = r.parentElement && all(r.parentElement).find((x) => vis(x) && x.matches && x.matches('ytcp-icon-button, tp-yt-iron-icon, [aria-label*=edit i]')); if (pen) { await clickAt(pen); await sleep(1200); } }
+          const e = await pickInDialog({ id: v.id, title: v.title }, false, `end screen video ${i + 1}: choose video`); if (e) { esErr = esErr || (e.error || `end screen video ${i + 1}: choose video failed`); const d = topDialog(); const c = d && findBtn(/^(close|cancel)$/i, d); if (c && !findBtn(/^undo$/i, d, { allowDisabled: true })) { click(c); await sleep(1000); } }
+        }
+        await sleep(800);
       }
       if ((k === 'v1p1s' || k === 'p1s') && T.playlistId) {
         const el = all(topDialog() || ed).find((x) => vis(x) && /^(ytve-endscreen-element|ytve-element|ytve-endscreen-editor-element)/i.test(x.tagName) && /playlist/i.test(txt(x)));
@@ -511,7 +525,8 @@ async function studioUi(kind, cfg, videoId) {
       }
     }
     const e = await save('end screen save'); if (e) return e;
-    return { ok: true, note };
+    if (esErr) return { ok: false, error: 'End screen saved, but ' + esErr };
+    return { ok: true, note: (note + esNote).trim() };
   }
 
   if (kind === 'cards') {
