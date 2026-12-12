@@ -174,51 +174,99 @@
     });
   }
 
-  // ---------- end screen & cards ----------
+  // ---------- end screen & cards (1.9.6: Studio-like template tiles + per-element settings) ----------
+  const ES_TPL = [
+    { k: 'v1s', label: '1 video, 1 subscribe', v: 1, p: 0, s: 1 },
+    { k: 'v2', label: '2 videos', v: 2, p: 0, s: 0 },
+    { k: 'v2s', label: '2 videos, 1 subscribe', v: 2, p: 0, s: 1 },
+    { k: 'v1p1s', label: '1 video, 1 playlist, 1 subscribe', v: 1, p: 1, s: 1 },
+    { k: 'p1s', label: '1 playlist, 1 subscribe', v: 0, p: 1, s: 1 },
+  ];
+  const ES_PICK = { best: 'Best for viewer', recent: 'Most recent upload', specific: 'Choose specific video' };
+  // old configs (best / video / playlist) -> new shape
+  function esNorm(es) {
+    if (!es) return null;
+    if (es.mode === 'import') return { mode: 'import', videoId: es.videoId, title: es.title || '' };
+    if (es.template === 'best') return { mode: 'template', template: 'v1s', videos: [{ pick: 'best' }] };
+    if (es.template === 'video') return { mode: 'template', template: 'v1s', videos: [{ pick: 'specific', id: es.videoId, title: es.title }] };
+    if (es.template === 'playlist') return { mode: 'template', template: 'p1s', videos: [], playlistId: es.playlistId, plTitle: es.plTitle || es.title };
+    return { ...es, videos: (es.videos || []).map((v) => ({ ...v })) };
+  }
+  function esLabel(es) {
+    const n = esNorm(es); if (!n) return '';
+    if (n.mode === 'import') return 'import from ' + (n.title || n.videoId || '').slice(0, 28);
+    const t = ES_TPL.find((x) => x.k === n.template); return t ? t.label : n.template;
+  }
+  const esTileSvg = (t) => {
+    if (t.k === 'none') return '<div class="x7-tl__pv x7-tl__pv--txt">None</div>';
+    if (t.k === 'import') return '<div class="x7-tl__pv x7-tl__pv--txt">⤓ Import</div>';
+    const parts = []; for (let i = 0; i < t.v; i++) parts.push('<i class="r"></i>'); for (let i = 0; i < t.p; i++) parts.push('<i class="r pl"></i>'); if (t.s) parts.push('<i class="c"></i>');
+    return `<div class="x7-tl__pv">${parts.join('')}</div>`;
+  };
   function studioModal(chId, x) {
     return new Promise((resolve) => {
       let done = false; const finish = (v) => { if (done) return; done = true; resolve(v); };
-      const es = x.endscreen ? { ...x.endscreen } : null; let esState = es ? { ...es } : {}; const esObj = () => esState; const cards = (x.cards || []).map((c) => ({ ...c }));
+      let es = esNorm(x.endscreen) || { mode: 'none' };
+      if (es.mode === 'template') { const t = ES_TPL.find((y) => y.k === es.template) || ES_TPL[0]; while (es.videos.length < t.v) es.videos.push({ pick: 'best' }); }
+      const cards = (x.cards || []).map((c) => ({ ...c }));
+      const tiles = [{ k: 'none', label: 'None' }, ...ES_TPL, { k: 'import', label: 'Import from video' }];
       A.modal(`<div class="x7-pick x7-studio"><h3>End screen &amp; cards</h3>
-        <p class="x-tiny" style="margin-bottom:10px">YouTube has no public API for these. They are applied in YouTube Studio by the DualPost Studio Helper extension 1.7.0 in this Chrome, after the video has processed (retried every 2 minutes while Studio says it is still processing). YouTube must be signed in in this Chrome. Keep this tab open.</p>
+        <p class="x-tiny" style="margin-bottom:10px">Same as Studio's End screen and Cards editors. The Helper extension (1.7.3) applies them in YouTube Studio after the video has processed. Keep this tab open.</p>
         <div data-ext></div>
-        <div class="x-field"><label>End screen</label><select data-es>
-          <option value="">None</option><option value="import">Import end screen from a video</option><option value="best">Template: ${ES_LABEL.best}</option><option value="video">Template: ${ES_LABEL.video}</option><option value="playlist">Template: ${ES_LABEL.playlist}</option></select>
-          <div class="x7-row" data-estarget></div></div>
-        <div class="x-field"><label>Cards <span class="x-tiny">(up to 5)</span></label><div data-cards></div>
+        <div class="x-field"><label>End screen</label><div class="x7-tiles" data-tiles></div><div class="x7-esset" data-esset></div></div>
+        <div class="x-field"><label>Cards <span class="x-tiny">(up to 5, shown at the time you set)</span></label><div data-cards></div>
           <div class="x7-row"><button class="x-btn x-btn--sm" data-addcard="video">+ Video card</button><button class="x-btn x-btn--sm" data-addcard="playlist">+ Playlist card</button></div></div>
         <div class="x-actions"><button class="x-btn" data-close>Cancel</button><button class="x-btn x-btn--grad" data-ok>Save</button></div></div>`, (bg, cl) => {
         extStatus().then((st) => { bg.querySelector('[data-ext]').innerHTML = extWarnHtml(st); });
-        const esSel = bg.querySelector('[data-es]');
-        esSel.value = !es ? '' : es.mode === 'import' ? 'import' : es.template;
-        const drawEs = () => {
-          const v = esSel.value; const t = bg.querySelector('[data-estarget]');
-          const s0 = esState;
-          if (v === 'import' || v === 'video') t.innerHTML = `<span class="x7-sum">${s0.videoId ? `🎬 ${esc(s0.title || s0.videoId)}` : 'No video chosen'}</span><button class="x-btn x-btn--sm" data-esvid>Choose video</button>`;
-          else if (v === 'playlist') t.innerHTML = `<span class="x7-sum">${s0.playlistId ? `▶ ${esc(s0.title || s0.playlistId)}` : 'No playlist chosen'}</span><button class="x-btn x-btn--sm" data-espl>Choose playlist</button>`;
-          else t.innerHTML = v === 'best' ? '<span class="x-tiny">YouTube picks the best video for each viewer.</span>' : '';
+        const cur = () => (es.mode === 'template' ? es.template : es.mode);
+        const drawTiles = () => { bg.querySelector('[data-tiles]').innerHTML = tiles.map((t) => `<button type="button" class="x7-tl${cur() === t.k ? ' is-on' : ''}" data-tl="${t.k}">${esTileSvg(t)}<span>${esc(t.label)}</span></button>`).join(''); };
+        const drawSet = () => {
+          const box = bg.querySelector('[data-esset]');
+          if (es.mode === 'none') { box.innerHTML = ''; return; }
+          if (es.mode === 'import') { box.innerHTML = `<div class="x7-row"><span class="x7-sum">${es.videoId ? '🎬 ' + esc(es.title || es.videoId) : 'No video chosen'}</span><button class="x-btn x-btn--sm" data-esimp>Choose video</button></div><p class="x-tiny">Copies that video's end screen. If it has none, "1 video, 1 subscribe" (Best for viewer) is used instead.</p>`; return; }
+          const t = ES_TPL.find((y) => y.k === es.template);
+          let h = es.videos.map((v, i) => `<div class="x7-row x7-esel"><span class="x-chip">🎬 Video ${t.v > 1 ? i + 1 : ''}</span><select data-vpick="${i}">${Object.entries(ES_PICK).map(([k, l]) => `<option value="${k}"${v.pick === k ? ' selected' : ''}>${l}</option>`).join('')}</select>${v.pick === 'specific' ? `<span class="x7-sum">${v.id ? esc(v.title || v.id) : 'not chosen'}</span><button class="x-btn x-btn--sm" data-vchoose="${i}">Choose</button>` : ''}</div>`).join('');
+          if (t.p) h += `<div class="x7-row x7-esel"><span class="x-chip">▶ Playlist</span><span class="x7-sum">${es.playlistId ? esc(es.plTitle || es.playlistId) : 'not chosen'}</span><button class="x-btn x-btn--sm" data-espl>Choose playlist</button></div>`;
+          if (t.s) h += '<div class="x7-row x7-esel"><span class="x-chip">● Subscribe</span><span class="x-tiny">Your channel</span></div>';
+          box.innerHTML = h;
         };
         const drawCards = () => {
-          bg.querySelector('[data-cards]').innerHTML = cards.length ? cards.map((c, i) => `<div class="x7-card"><span class="x-chip">${c.type === 'playlist' ? '▶ Playlist' : '🎬 Video'}</span><span class="x7-sum">${esc(c.title || c.id || 'not chosen')}</span><button class="x-btn x-btn--sm" data-cpick="${i}">Choose</button><label class="x-tiny">Start <input type="text" data-cstart="${i}" value="${esc(c.start || '0:00')}" placeholder="m:ss" style="width:70px"/></label><button class="x-btn x-btn--sm" data-cdel="${i}">✕</button></div>`).join('') : '<p class="x-tiny">No cards.</p>';
+          bg.querySelector('[data-cards]').innerHTML = cards.length ? cards.map((c, i) => `<div class="x7-card"><span class="x-chip">${c.type === 'playlist' ? '▶ Playlist' : '🎬 Video'}</span><span class="x7-sum">${esc(c.title || c.id || 'not chosen')}</span><button class="x-btn x-btn--sm" data-cpick="${i}">Choose</button><label class="x-tiny">Show at <input type="text" data-cstart="${i}" value="${esc(c.start || '0:00')}" placeholder="m:ss" style="width:70px"/></label><button class="x-btn x-btn--sm" data-cdel="${i}" title="Remove card">✕</button></div>`).join('') : '<p class="x-tiny">No cards.</p>';
           bg.querySelectorAll('[data-addcard]').forEach((b) => { b.disabled = cards.length >= 5; });
         };
         const pickPl = async () => {
           const r = await playlistModal(chId, { playlists: [], plTitles: {}, plLink: false }, { linkOpt: false });
           if (!r || !r.playlists.length) return null; const id = r.playlists[0]; return { id, title: r.titles[id] || id };
         };
-        esSel.addEventListener('change', drawEs);
+        const pickVid = async (title) => (await pickVideos(chId, { multi: false, title }))[0];
+        bg.addEventListener('change', (e) => { const s2 = e.target.closest('[data-vpick]'); if (s2) { es.videos[Number(s2.dataset.vpick)].pick = s2.value; drawSet(); } });
         bg.addEventListener('click', async (e) => {
-          if (e.target.closest('[data-esvid]')) { const v = (await pickVideos(chId, { multi: false, title: 'Choose a video' }))[0]; if (v) { esState = { videoId: v.id, title: v.title }; drawEs(); } return; }
-          if (e.target.closest('[data-espl]')) { const p = await pickPl(); if (p) { esState = { playlistId: p.id, title: p.title }; drawEs(); } return; }
+          const tl = e.target.closest('[data-tl]');
+          if (tl) {
+            const k = tl.dataset.tl;
+            if (k === 'none') es = { mode: 'none' };
+            else if (k === 'import') es = { mode: 'import', videoId: es.mode === 'import' ? es.videoId : '', title: es.mode === 'import' ? es.title : '' };
+            else { const t = ES_TPL.find((y) => y.k === k); const old = es.videos || []; es = { mode: 'template', template: k, videos: [...Array(t.v)].map((_, i) => old[i] || { pick: 'best' }), playlistId: es.playlistId || '', plTitle: es.plTitle || '' }; }
+            drawTiles(); drawSet();
+            if (k === 'import' && !es.videoId) { const v = await pickVid('Import end screen from which video?'); if (v) { es.videoId = v.id; es.title = v.title; drawSet(); } }
+            return;
+          }
+          if (e.target.closest('[data-esimp]')) { const v = await pickVid('Import end screen from which video?'); if (v) { es.videoId = v.id; es.title = v.title; drawSet(); } return; }
+          const vc = e.target.closest('[data-vchoose]'); if (vc) { const v = await pickVid('Choose the end screen video'); if (v) { Object.assign(es.videos[Number(vc.dataset.vchoose)], { id: v.id, title: v.title }); drawSet(); } return; }
+          if (e.target.closest('[data-espl]')) { const p = await pickPl(); if (p) { es.playlistId = p.id; es.plTitle = p.title; drawSet(); } return; }
           const ac = e.target.closest('[data-addcard]'); if (ac && cards.length < 5) { cards.push({ type: ac.dataset.addcard, id: '', title: '', start: '0:00' }); drawCards(); const i = cards.length - 1; const pick = await pickFor(i); if (!pick) { cards.splice(i, 1); } drawCards(); return; }
           const cp = e.target.closest('[data-cpick]'); if (cp) { await pickFor(Number(cp.dataset.cpick)); drawCards(); return; }
           const cd = e.target.closest('[data-cdel]'); if (cd) { cards.splice(Number(cd.dataset.cdel), 1); drawCards(); return; }
           if (e.target.closest('[data-ok]')) {
             bg.querySelectorAll('[data-cstart]').forEach((inp) => { cards[Number(inp.dataset.cstart)].start = /^\d{1,3}(:\d{1,2}){0,2}$/.test(inp.value.trim()) ? inp.value.trim() : '0:00'; });
-            const v = esSel.value; let out = null;
-            if (v === 'import' || v === 'video') { if (!esObj().videoId) return A.toast('Choose the video for the end screen.', 'error'); out = v === 'import' ? { mode: 'import', videoId: esObj().videoId, title: esObj().title } : { mode: 'template', template: 'video', videoId: esObj().videoId, title: esObj().title }; }
-            else if (v === 'playlist') { if (!esObj().playlistId) return A.toast('Choose the playlist for the end screen.', 'error'); out = { mode: 'template', template: 'playlist', playlistId: esObj().playlistId, title: esObj().title }; }
-            else if (v === 'best') out = { mode: 'template', template: 'best' };
+            let out = null;
+            if (es.mode === 'import') { if (!es.videoId) return A.toast('Choose the video to import the end screen from.', 'error'); out = { mode: 'import', videoId: es.videoId, title: es.title }; }
+            else if (es.mode === 'template') {
+              const t = ES_TPL.find((y) => y.k === es.template);
+              if (es.videos.some((v) => v.pick === 'specific' && !v.id)) return A.toast('Choose the specific video for the end screen.', 'error');
+              if (t.p && !es.playlistId) return A.toast('Choose the playlist for the end screen.', 'error');
+              out = { mode: 'template', template: es.template, videos: es.videos.slice(0, t.v).map((v) => (v.pick === 'specific' ? { pick: 'specific', id: v.id, title: v.title } : { pick: v.pick })), playlistId: t.p ? es.playlistId : '', plTitle: t.p ? es.plTitle : '' };
+            }
             cl(); finish({ endscreen: out, cards: cards.filter((c) => c.id) });
           }
           if (e.target === bg || e.target.closest('[data-close]')) finish(null);
@@ -226,9 +274,9 @@
         async function pickFor(i) {
           const c = cards[i];
           if (c.type === 'playlist') { const p = await pickPl(); if (p) Object.assign(c, { id: p.id, title: p.title }); return p; }
-          const v = (await pickVideos(chId, { multi: false, title: 'Choose a video for the card' }))[0]; if (v) Object.assign(c, { id: v.id, title: v.title }); return v;
+          const v = await pickVid('Choose a video for the card'); if (v) Object.assign(c, { id: v.id, title: v.title }); return v;
         }
-        drawEs(); drawCards();
+        drawTiles(); drawSet(); drawCards();
       });
     });
   }
@@ -285,10 +333,11 @@
         const drawArt = chipBox(q('[data-artbox]'), r.artists, 'Artist name, then Enter', saveArtist);
         const drawSaved = async () => {
           let l = []; try { l = await dp().call('artists:list'); } catch (_) {}
-          q('[data-saved]').innerHTML = l.length ? '<span class="x-tiny">Saved artists:</span>' + l.slice(0, 40).map((a, i) => `<button type="button" class="x-chip${r.artists.some((n) => n.toLowerCase() === a.name.toLowerCase()) ? ' x-chip--ok' : ''}" data-sa="${i}">+ ${esc(a.name)}</button>`).join('') + '<button type="button" class="x-chip" data-find>🔍 Find on YouTube</button>' : '<span class="x-tiny">Artists you add are saved here for quick select. </span><button type="button" class="x-chip" data-find>🔍 Find on YouTube</button>';
+          q('[data-saved]').innerHTML = l.length ? '<span class="x-tiny">Saved artists:</span>' + l.slice(0, 40).map((a, i) => `<span class="x7-sach${r.artists.some((n) => n.toLowerCase() === a.name.toLowerCase()) ? ' is-on' : ''}"><button type="button" data-sa="${i}" title="Add">+ ${esc(a.name)}</button><button type="button" data-sadel="${i}" title="Remove from saved artists">✕</button></span>`).join('') + '<button type="button" class="x-chip" data-find>🔍 Find on YouTube</button>' : '<span class="x-tiny">Artists you add are saved here for quick select. </span><button type="button" class="x-chip" data-find>🔍 Find on YouTube</button>';
           q('[data-saved]')._l = l;
         };
         q('[data-saved]').addEventListener('click', async (e) => {
+          const sd = e.target.closest('[data-sadel]'); if (sd) { const a = q('[data-saved]')._l[Number(sd.dataset.sadel)]; try { await dp().call('artists:remove', a.id || a.handle || a.name.toLowerCase()); } catch (_) {} drawSaved(); return; }
           const b = e.target.closest('[data-sa]'); if (b) { const a = q('[data-saved]')._l[Number(b.dataset.sa)]; if (!r.artists.some((n) => n.toLowerCase() === a.name.toLowerCase())) r.artists.push(a.name); drawArt(); drawSaved(); return; }
           if (e.target.closest('[data-find]')) { const a = await pickArtist(chId); if (a && !r.artists.some((n) => n.toLowerCase() === a.name.toLowerCase())) { r.artists.push(a.name); drawArt(); } drawSaved(); }
         });
@@ -431,7 +480,7 @@
     if (x.lang) c.push(`<span class="x-chip">🌐 ${esc((LANGS.find((l) => l[0] === x.lang) || [0, x.lang])[1])}</span>`);
     if (setupOn(x)) c.push('<span class="x-chip x-chip--ok" title="After the upload: save Rights management, Monetization On, Ad suitability (Helper extension)">⚙ Studio setup: rights + ads on</span>');
     if (x.rights) c.push(`<span class="x-chip x-chip--ai">© Rights: Music Video · ${esc(x.rights.artists.slice(0, 3).join(', '))}${x.rights.artists.length > 3 ? '…' : ''}${x.rights.customIdAuto !== false ? ' · ID = video ID' : ''}</span>`);
-    if (x.endscreen) c.push(`<span class="x-chip x-chip--ai">▦ End screen: ${x.endscreen.mode === 'import' ? 'import from ' + esc((x.endscreen.title || '').slice(0, 28)) : esc(ES_LABEL[x.endscreen.template])}</span>`);
+    if (x.endscreen) c.push(`<span class="x-chip x-chip--ai">▦ End screen: ${esc(esLabel(x.endscreen))}</span>`);
     if (x.cards.length) c.push(`<span class="x-chip x-chip--ai">▢ ${x.cards.length} card${x.cards.length > 1 ? 's' : ''}</span>`);
     if (x.community) c.push('<span class="x-chip x-chip--ai">✉ Community post</span>');
     if (x.reuse) c.push(`<span class="x-chip">♻ from ${esc(x.reuse.title.slice(0, 30))}</span>`);
@@ -451,7 +500,7 @@
     const s = [];
     if (setupOn(x)) s.push(...setupSteps(x.rights));
     else if (x.rights) { const { toDesc, ...cfg } = x.rights; void toDesc; s.push({ type: 'rights', config: cfg }); }
-    if (x.endscreen && (primary || x.endscreen.mode !== 'import')) s.push({ type: 'endscreen', config: x.endscreen });
+    if (x.endscreen && (primary || x.endscreen.mode !== 'import')) s.push({ type: 'endscreen', config: esNorm(x.endscreen) });
     if (x.cards.length) s.push({ type: 'cards', config: { cards: x.cards } });
     if (x.community) s.push({ type: 'community', config: { text: x.communityText || '' } });
     return s;

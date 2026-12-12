@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '1.9.5-web';
+  const VERSION = '1.9.6-web';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -58,7 +58,8 @@
   const toast = (text, type) => emit('toast', { text, type: type || '' });
 
   // ---------- localStorage store ----------
-  const LS = 'dpw.';
+  const IS_BETA = /\/beta\//.test(location.pathname);
+  const LS = IS_BETA ? 'dpwb.' : 'dpw.';
   const ls = {
     get(k, d) { try { const v = localStorage.getItem(LS + k); return v == null ? d : JSON.parse(v); } catch (_) { return d; } },
     set(k, v) { try { localStorage.setItem(LS + k, JSON.stringify(v)); } catch (e) { toast('Browser storage is full. Delete some drafts or history.', 'error'); } },
@@ -83,7 +84,7 @@
   function db() {
     if (dbP) return dbP;
     dbP = new Promise((res) => {
-      try { const r = indexedDB.open('dualpost-web', 1); r.onupgradeneeded = () => r.result.createObjectStore('images'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch (_) { res(null); }
+      try { const r = indexedDB.open(IS_BETA ? 'dualpost-web-beta' : 'dualpost-web', 1); r.onupgradeneeded = () => r.result.createObjectStore('images'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch (_) { res(null); }
     });
     return dbP;
   }
@@ -200,6 +201,66 @@
       tc.requestAccessToken({ prompt: prompt == null ? '' : prompt, hint: hint || undefined });
     });
   }
+  // ---------- Permanent login (1.9.5): auth code + refresh token via the user's own token server (Google Apps Script) ----------
+  const tokenServer = () => String((store.settings.dev && store.settings.dev.tokenServer) || CFG.tokenServer || '').trim();
+  function requestCode({ hint, pick }) {
+    return new Promise((resolve, reject) => {
+      const cid = clientId();
+      if (!cid) return reject(AppError('Google Client ID is not set. Paste it in Settings > Developer setup.', 'NO_CONFIG', 'setup'));
+      let cc;
+      try {
+        cc = google.accounts.oauth2.initCodeClient({
+          client_id: cid, scope: SCOPES.join(' '), ux_mode: 'popup', select_account: !!pick, login_hint: hint || undefined,
+          callback: (r) => {
+            if (!r || r.error || !r.code) return reject(AppError(r && r.error === 'access_denied' ? 'Permission was denied. Click Connect again and choose Allow.' : 'Google sign-in failed: ' + ((r && (r.error_description || r.error)) || 'no code'), 'AUTH_FAILED'));
+            const ok = google.accounts.oauth2.hasGrantedAllScopes ? google.accounts.oauth2.hasGrantedAllScopes({ scope: r.scope || '' }, SCOPES[0], SCOPES[1]) : true;
+            if (!ok) return reject(AppError('Please allow all the YouTube permissions (tick every box) and try again.', 'SCOPES'));
+            resolve(r.code);
+          },
+          error_callback: (e) => {
+            const t = e && e.type;
+            if (t === 'popup_failed_to_open') reject(AppError('The Google sign-in popup was blocked. Allow popups for this site and try again.', 'POPUP_BLOCKED', 'reconnect'));
+            else if (t === 'popup_closed') reject(AppError('The Google sign-in window was closed.', 'CANCELED'));
+            else reject(AppError('Google sign-in failed: ' + (t || (e && e.message) || 'unknown'), 'AUTH_FAILED'));
+          },
+        });
+      } catch (e) { return reject(AppError('Google sign-in could not start: ' + e.message, 'AUTH_FAILED')); }
+      cc.requestCode();
+    });
+  }
+  async function tsCall(body) {
+    const url = tokenServer();
+    let r, j = null;
+    // text/plain body = simple request (no CORS preflight); Apps Script answers via a redirect that allows any origin.
+    // 1.9.6c: try the saved URL, then the built-in one; no cookies (a signed-in Google session must not change the answer)
+    const urls = [...new Set([url, String(CFG.tokenServer || '').trim()].filter(Boolean))]; let lastErr = null;
+    for (const u of urls) {
+      try { r = await fetch(u, { method: 'POST', body: JSON.stringify(body), redirect: 'follow', credentials: 'omit', cache: 'no-store' }); lastErr = null; break; }
+      catch (e) { lastErr = e; }
+    }
+    if (lastErr) throw AppError('Could not reach the login server (' + (lastErr && lastErr.message || 'network') + '). URL used: ' + urls.join(' , ') + '. If an ad-blocker or privacy extension is on, allow script.google.com and script.googleusercontent.com.', 'NETWORK', 'retry', { retryable: true });
+    try { j = await r.json(); } catch (_) {}
+    if (!j) throw AppError('The login server gave an invalid answer (HTTP ' + r.status + '). Check the Token server URL and that the script is deployed for "Anyone".', 'TS_BAD');
+    if (j.error) {
+      const dead = j.error === 'invalid_grant';
+      throw AppError(dead ? 'Google login for this channel was revoked or expired. Click Reconnect once.' : 'Login server: ' + (j.error_description || j.error), dead ? 'AUTH' : 'TS_ERR', 'reconnect');
+    }
+    return j;
+  }
+  async function connectWithCode(pick, hint) {
+    const code = await requestCode({ pick, hint });
+    const j = await tsCall({ code });
+    return { access_token: j.access_token, expires_in: j.expires_in, refresh_token: j.refresh_token || '' };
+  }
+  async function refreshSilent(a) {
+    const j = await tsCall({ refresh_token: a.rt });
+    const acc = store.accounts.find((x) => x.id === a.id) || a;
+    acc.token = j.access_token; acc.expiresAt = Date.now() + (Number(j.expires_in) || 3600) * 1000;
+    if (j.refresh_token) acc.rt = j.refresh_token;
+    saveAccounts(); clearReconnect(a.id);
+    return acc.token;
+  }
+
   async function fetchMyChannel(token) {
     const r = await fetch(`${API}/channels?part=snippet&mine=true`, { headers: { Authorization: 'Bearer ' + token } });
     if (!r.ok) throw await apiError(r);
@@ -210,7 +271,7 @@
   }
   async function connectYouTube() {
     await loadGis();
-    const r = await requestToken({ prompt: 'select_account' });
+    const r = tokenServer() ? await connectWithCode(true) : await requestToken({ prompt: 'select_account' });
     const token = r.access_token; const expiresAt = Date.now() + (Number(r.expires_in) || 3600) * 1000;
     const ch = await fetchMyChannel(token);
     let email = '';
@@ -218,7 +279,9 @@
     const existed = store.accounts.some((a) => a.id === ch.id);
     const prev = store.accounts.find((a) => a.id === ch.id) || {};
     store.accounts = store.accounts.filter((a) => a.id !== ch.id);
-    store.accounts.push({ ...ch, email, token, expiresAt, connectedAt: prev.connectedAt || nowIso() });
+    const rt = r.refresh_token || (prev.id === ch.id ? prev.rt : '') || '';
+    store.accounts.push({ ...ch, email, token, expiresAt, rt, connectedAt: prev.connectedAt || nowIso() });
+    if (tokenServer() && !rt) toast(`${ch.title}: Google did not give a permanent login. Open myaccount.google.com/permissions, remove DualPost access, then Connect again.`, 'error');
     saveAccounts(); clearReconnect(ch.id);
     emit('accounts:changed', accountsList());
     return { ...ch, existed };
@@ -238,7 +301,12 @@
     if (a.token && a.expiresAt - Date.now() > 90 * 1000) return a.token;
     if (refreshing.has(a.id)) return refreshing.get(a.id);
     const p = (async () => {
+      if (a.rt && tokenServer()) {
+        try { return await refreshSilent(a); }
+        catch (e) { if (e.code === 'NETWORK') throw e; if (e.code === 'AUTH') { const acc = store.accounts.find((x) => x.id === a.id); if (acc) { acc.rt = ''; saveAccounts(); } } return await askReconnect(a, e); }
+      }
       await loadGis();
+      if (tokenServer()) return await askReconnect(a, AppError('Permanent login not set for this channel yet.', 'AUTH'));
       try { return await refreshWith(a, ''); }
       catch (e) { if (e.code === 'NO_CONFIG') throw e; return await askReconnect(a, e); }
     })().finally(() => refreshing.delete(a.id));
@@ -246,12 +314,12 @@
     return p;
   }
   async function refreshWith(a, prompt) {
-    const r = await requestToken({ prompt, hint: a.email });
+    const r = tokenServer() ? await connectWithCode(prompt === 'select_account', a.email) : await requestToken({ prompt, hint: a.email });
     const token = r.access_token;
     const ch = await fetchMyChannel(token);
     if (ch.id !== a.id) throw AppError(`You signed in to "${ch.title}", but this needs "${a.title}". Click Reconnect and choose ${a.title}.`, 'WRONG_CHANNEL', 'reconnect');
     const acc = store.accounts.find((x) => x.id === a.id);
-    if (acc) { acc.token = token; acc.expiresAt = Date.now() + (Number(r.expires_in) || 3600) * 1000; acc.title = ch.title; acc.avatar = ch.avatar || acc.avatar; saveAccounts(); }
+    if (acc) { if (r.refresh_token) acc.rt = r.refresh_token; acc.token = token; acc.expiresAt = Date.now() + (Number(r.expires_in) || 3600) * 1000; acc.title = ch.title; acc.avatar = ch.avatar || acc.avatar; saveAccounts(); }
     clearReconnect(a.id);
     return token;
   }
@@ -1213,7 +1281,7 @@
     // 1b) 1.9.5: same channel's latest rights (artists / label are usually the same) - never opens Studio
     const jc = [...store.jobs].reverse().find((x) => x.yt && x.yt.channelId === chId && Array.isArray(x.studio) && x.studio.some((s) => s.type === 'rights'));
     if (jc && !(opt && opt.studio)) { const s = jc.studio.find((x) => x.type === 'rights'); return { source: 'channel', rights: { ...s.config } }; }
-    // 2) read from YouTube Studio through the Helper extension: ONLY when the user asked for it (1.9.5)
+    // 2) read from YouTube Studio through the Helper extension: ONLY when the user asked for it (1.9.5; before, Reuse details opened Studio by itself)
     if (!(opt && opt.studio)) return { source: 'none', rights: null, canStudio: true };
     // 2) read from YouTube Studio through the Helper extension
     const st = await extStatus();
