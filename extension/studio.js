@@ -74,14 +74,23 @@ async function sdRun(tabId, func, args) {
   await chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: sdRelay }).catch(() => {});
   return main(tabId, func, args);
 }
-chrome.windows.onRemoved.addListener((id) => { if (id === sdWin) { sdWin = null; sdTab = null; } });
+// 1.8.6: the user closed the Helper window = STOP. The running step and every queued step end with { stopped:true } and no new window
+// is opened for them (sdClose() clears sdWin first, so its own close never counts as a stop).
+let sdUserStop = 0;
+const SD_STOP_MSG = 'Aapne Helper window band kiya, isliye ye step rok diya gaya. Dobara chalane ke liye Retry dabao. / You closed the Helper window, so this step was stopped. Click Retry to run it again.';
+chrome.windows.onRemoved.addListener((id) => { if (id === sdWin) { sdWin = null; sdTab = null; sdCtx = null; sdUserStop = Date.now(); sdDetach(); } });
 async function sdNav(tabId, url) { const w = waitLoaded(tabId, 45000); await chrome.tabs.update(tabId, { url }); await w; await sleep(600); return (await chrome.tabs.get(tabId)).url; }
 const isLoginUrl = (u) => /^https:\/\/accounts\.google\.com\//.test(u || '');
 
 // one Studio job at a time (they share one tab)
 function studioRun(msg) {
   sdQueued += 1; clearTimeout(sdIdle);
-  const p = sdChain.then(() => studioRun0(msg));
+  const q = Date.now();
+  const p = sdChain.then(async () => {
+    if (sdUserStop >= q) return { ok: false, stopped: true, error: SD_STOP_MSG, step: 'stopped' };
+    try { const r = await studioRun0(msg); if (sdUserStop >= q && !(r && r.ok)) return { ok: false, stopped: true, error: SD_STOP_MSG, step: 'stopped' }; return r; }
+    catch (e) { if (sdUserStop >= q) return { ok: false, stopped: true, error: SD_STOP_MSG, step: 'stopped' }; throw e; }
+  });
   sdChain = p.catch(() => {}).then(() => { sdQueued -= 1; if (sdQueued <= 0) { sdQueued = 0; clearTimeout(sdIdle); sdIdle = setTimeout(sdClose, 10000); } });
   return p;
 }

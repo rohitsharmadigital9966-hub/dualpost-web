@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '2.0.8-beta';
+  const VERSION = '2.0.9-beta';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'https://www.googleapis.com/auth/yt-analytics.readonly', 'https://www.googleapis.com/auth/yt-analytics-monetary.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -1291,22 +1291,24 @@
     }
     return out;
   }
+  let studioStopped = false;
   async function studioTick() {
     if (studioBusy) return studioKick();
     const todo = studioPending();
     const any = [...store.jobs, ...fixes.list].some((j) => Array.isArray(j.studio) && j.studio.some((s) => s.status === 'pending'));
     if (!todo.length) { if (any) studioKick(); return; }
-    studioBusy = true;
+    studioBusy = true; studioStopped = false;
     try {
       let st = null;
       try { const v = await extSend({ op: 'hello' }, 4000); st = { ok: true, version: (v && v.version) || '' }; } catch (e) { st = { ok: false, error: e.message }; }
       for (const [job, s] of todo) {
         if (!st.ok || verLt(st.version, STUDIO_EXT_MIN)) {
-          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.8.5 in this Chrome (Copyright > Chrome extension setup).';
+          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.8.6 in this Chrome (Copyright > Chrome extension setup).';
           s.nextAt = new Date(Date.now() + 5 * 60 * 1000).toISOString(); s.attempts += 1;
           if (s.attempts > 288) { s.status = 'failed'; }
           continue;
         }
+        if (studioStopped) break;
         await studioRunStep(job, s);
         studioSaved(job);
       }
@@ -1356,6 +1358,11 @@
     let r;
     try { r = await extSend(stepMessage(job, s), 240000); }
     catch (e) { r = { ok: false, error: e.message }; }
+    // 2.0.9: the user closed the Helper window = stop this step and every other waiting Studio step (no new window opens); Retry restarts
+    if (r && r.stopped) {
+      for (const j of [...store.jobs, ...fixes.list]) for (const x of j.studio || []) if (x === s || x.status === 'pending') Object.assign(x, { status: 'failed', error: String(r.error || 'Stopped').slice(0, 400) });
+      studioStopped = true; return;
+    }
     if (r && r.ok) {
       Object.assign(s, { status: 'done', error: null, doneAt: nowIso(), note: r.note || null, result: r.result || null });
       // 1.9.8: Rights saved with policy "Monetize" (green Policy preview) = monetization is on; mark the Monetization step done
