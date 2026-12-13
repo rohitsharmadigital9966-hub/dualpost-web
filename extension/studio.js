@@ -413,10 +413,44 @@ async function swManage() {
   const r = a.getBoundingClientRect();
   return { href: a.getAttribute('href') ? new URL(a.getAttribute('href'), location.origin).href : '', x: r.width ? Math.round(r.left + Math.min(40, r.width / 2)) : null, y: r.height ? Math.round(r.top + r.height / 2) : null };
 }
+// 1.8.4: MAIN world: where the "Search your channels" box is (for a real click + real typing)
+async function swSearchBox() {
+  const all = []; const deep = (root) => { for (const el of root.querySelectorAll('*')) { all.push(el); if (el.shadowRoot) deep(el.shadowRoot); } }; if (document.body) deep(document);
+  let inp = all.find((e) => e.tagName === 'INPUT' && /search your channels/i.test((e.getAttribute('placeholder') || '') + ' ' + (e.getAttribute('aria-label') || '')));
+  if (!inp) { const lab = all.find((e) => !e.children.length && /^search your channels$/i.test((e.textContent || '').trim())); if (lab) { const host = lab.closest('form,div,yt-searchbox,ytd-searchbox') || lab; inp = host.querySelector ? host.querySelector('input') : null; if (!inp) { const r = lab.getBoundingClientRect(); if (r.width) return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), label: true }; } } }
+  if (!inp) return null;
+  try { inp.scrollIntoView({ block: 'center' }); } catch (_) {}
+  await new Promise((z) => setTimeout(z, 200));
+  try { inp.focus(); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(inp, ''); inp.dispatchEvent(new Event('input', { bubbles: true, composed: true })); } catch (_) {}
+  const r = inp.getBoundingClientRect();
+  return r.width ? { x: Math.round(r.left + Math.min(60, r.width / 2)), y: Math.round(r.top + r.height / 2) } : { x: null, y: null };
+}
+// 1.8.4: type the channel's name (then @handle) into "Search your channels" like a person, and find the row in the filtered list
+async function sdSearchFind(tabId, t) {
+  let r = null;
+  for (const q of [t.name, t.handle && t.handle.replace(/^@/, ''), t.handle].filter(Boolean)) {
+    const b = await main(tabId, swSearchBox).catch(() => null); if (!b) return r;
+    if (b.x !== null) await sdTrustedClick(tabId, b.x, b.y).catch(() => {});
+    await sleep(300);
+    await sdTrustedType(tabId, q, false).catch(() => {});
+    if (b.x === null) await main(tabId, swSearch, [q]).catch(() => false);
+    for (let k = 0; k < 12; k++) { await sleep(700); const r2 = await main(tabId, swRows, [t, false]).catch(() => null); if (r2 && (r2.best || r2.ambiguous)) return r2; if (r2) r = r2; }
+  }
+  return r;
+}
+// 1.8.4: while switching, the Helper window is moved fully on screen (without taking focus): a window parked off-screen can leave the
+// "All channels" grid spinning forever. It is parked again when the switch ends.
+async function sdShow(on) {
+  if (sdWin == null) return;
+  try {
+    if (on) { const lf = await chrome.windows.getLastFocused().catch(() => null); const L = lf && lf.width ? (lf.left || 0) + 40 : 40; const T = lf && lf.width ? (lf.top || 0) + 40 : 40; await chrome.windows.update(sdWin, { left: L, top: T, state: 'normal', drawAttention: false }); }
+    else { const lf = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null); if (lf && lf.id !== sdWin && lf.width) await chrome.windows.update(sdWin, { left: (lf.left || 0) + lf.width - 60, top: (lf.top || 0) + 40 }); }
+  } catch (_) {}
+}
 // wait (~15 s) until the grid has rows; the URL alone never counts
 async function sdGridWait(tabId, tries = 30) {
   let g = null;
-  for (let k = 0; k < tries; k++) { g = await main(tabId, swGrid).catch(() => null); if (g && g.rows > 0) return g; await sleep(500); }
+  for (let k = 0; k < tries; k++) { g = await main(tabId, swGrid).catch(() => null); if (g && (g.rows > 0 || (g.search && k >= 6))) return g; await sleep(500); }
   return g;
 }
 // find the target row in the (long, lazily loaded) grid: scroll until the row count stops growing, then "Search your channels"
@@ -505,22 +539,24 @@ async function sdSettingsSwitch(tabId, t) {
   let p = null; for (let k = 0; k < 6 && !p; k++) { p = await main(tabId, swManage).catch(() => null); if (!p) await sleep(500); }
   if (!p) return { noLink: true };
   const watch = sdTabWatch(tabId);
+  await sdShow(true);
   try {
     let gg = null;
-    if (p.x !== null) { await sdTrustedClick(tabId, p.x, p.y).catch(() => {}); gg = await sdGridWait(tabId, 30); }
+    if (p.x !== null) { await sdTrustedClick(tabId, p.x, p.y).catch(() => {}); gg = await sdGridWait(tabId, 60); }
     if (!gg || !gg.rows) {
       await watch.sweep(); // a new tab, if the link still opened one, is closed; the link's own address is opened in THIS tab instead
-      if (/^https:\/\/www\.youtube\.com\//.test(p.href || '')) { const h = await sdNav(tabId, p.href).catch(() => ''); if (isLoginUrl(h)) return { login: true }; gg = await sdGridWait(tabId, 30); }
+      if (/^https:\/\/www\.youtube\.com\//.test(p.href || '')) { const h = await sdNav(tabId, p.href).catch(() => ''); if (isLoginUrl(h)) return { login: true }; gg = await sdGridWait(tabId, 60); }
     }
-    if (!gg || !gg.rows) return { noGrid: true };
-    // 3. the target row
-    const r = await sdListFind(tabId, t, false);
+    if (!gg || !(gg.rows || gg.search)) return { noGrid: true };
+    // 3. the target row: 1.8.4 first "Search your channels" with the channel name (exact, like the user does), then the full list
+    let r = await sdSearchFind(tabId, t);
+    if (!r || !(r.best || r.ambiguous) || (r.best && r.best.x === null)) { const r2 = await sdListFind(tabId, t, false); if (r2 && (r2.best || r2.ambiguous)) r = r2; else if (!r) r = r2; }
     if (!r || !r.best) return { r, ambiguous: !!(r && r.ambiguous), notListed: !(r && r.ambiguous) };
     if (r.best.x === null) return { r, notVisible: true };
     await sdRowClick(tabId, r.best);
     await sdSettingsWait(tabId, 24); // 4. back on Settings > Account (same tab)
     return { clicked: true, r };
-  } finally { await watch.stop(); }
+  } finally { await watch.stop(); await sdShow(false); }
 }
 // switch youtube.com in the Helper's tab to channelId and verify it. { ok, au, pageId, name, handle, via } | { ok:false, error, step }
 async function sdSwitchTo(tabId, channelId, hint, next) {
