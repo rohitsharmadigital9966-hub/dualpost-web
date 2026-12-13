@@ -1697,7 +1697,8 @@
   // YouTube banner: 16:9, at least 2048x1152 (recommended 2560x1440), max 6 MiB, JPG/PNG.
   // Safe areas on a 2560x1440 image: TV = whole image, desktop = 2560x423 band, all devices / mobile = 1546x423 centered.
   const CA = { W: 2560, H: 1440, MIN_W: 2048, MIN_H: 1152, MAX: 6 * 1024 * 1024 };
-  S.ca = { img: null, yt: new Set(), results: {}, running: false };
+  let caMethod0 = 'studio'; try { caMethod0 = localStorage.getItem('dpw.caMethod') === 'api' ? 'api' : 'studio'; } catch (_) {}
+  S.ca = { img: null, yt: new Set(), results: {}, running: false, method: caMethod0 }; // 2.0.2: 'studio' (Helper extension) | 'api' (fallback)
   function caIssues(i) {
     const out = [];
     if (!/^image\/(jpeg|png)$/.test(i.mime)) out.push({ bad: true, t: 'Only JPG or PNG images are accepted.' });
@@ -1754,25 +1755,31 @@
       <div class="x-ca-desk" style="top:${CA_SAFE.top}%;height:${CA_SAFE.h}%"><span>Desktop 2560x423</span></div>
       <div class="x-ca-safe" style="top:${CA_SAFE.top}%;height:${CA_SAFE.h}%;left:${CA_SAFE.left}%;width:${CA_SAFE.w}%"><span>Safe area 1546x423 (all devices)</span></div>
       <span class="x-ca-tv">TV 2560x1440</span></div>` : '<div class="x-empty">Choose an image to see the preview with YouTube safe areas.</div>';
+    for (const rb of document.querySelectorAll('input[name="ca-method"]')) { rb.checked = rb.value === S.ca.method; rb.disabled = S.ca.running; }
     const b = $('ca-apply'); b.disabled = S.ca.running;
     b.innerHTML = S.ca.running ? '<span class="x-spin"></span> Applying…' : `Apply banner${S.ca.yt.size ? ` to ${plural(S.ca.yt.size, 'channel', 'channels')}` : ''}`;
     const res = Object.entries(S.ca.results);
     const nameOf = (id) => (S.accounts.youtube.find((c) => c.id === id) || {}).title || id;
     $('ca-results').innerHTML = res.map(([id, r]) => {
       const chip = r.st === 'ok' ? '<span class="x-chip x-chip--ok">Banner set ✓</span>' : r.st === 'err' ? '<span class="x-chip x-chip--bad">Failed</span>' : r.st === 'run' ? `<span class="x-chip x-chip--warn"><span class="x-spin"></span> ${esc(r.text || 'Uploading…')}</span>` : r.st === 'skip' ? '<span class="x-chip">Skipped</span>' : '<span class="x-chip">Waiting</span>';
-      const info = r.st === 'ok' ? `<p class="x-tiny">${r.r && r.r.set === 'update' ? 'Uploaded and set (verified).' : r.r && r.r.verified ? 'Uploaded and set by YouTube (verified).' : 'Uploaded; YouTube sets it automatically.'}${r.r && r.r.notes && r.r.notes.length ? ' · ' + esc(r.r.notes.join('; ')) : ''}</p>` : r.msg ? `<p class="x-err">${esc(r.msg)}</p>` : '';
-      const btns = (r.st === 'ok' ? `<button class="x-btn x-btn--sm" data-castudio="${esc(id)}">Open in Studio</button>` : '') + (r.st === 'err' && r.action === 'reconnect' ? '<button class="x-btn x-btn--sm x-btn--grad" data-careconnect="1">Reconnect</button>' : '') + ((r.st === 'err' || r.st === 'skip') && !S.ca.running ? `<button class="x-btn x-btn--sm" data-caretry="${esc(id)}">Retry</button>` : '');
+      const info = r.st === 'ok' ? `<p class="x-tiny">${r.r && r.r.set === 'studio' ? (r.r.verified ? 'Published in YouTube Studio (Branding re-read ✓).' : 'Published in YouTube Studio; it can take a few minutes to show.') : r.r && r.r.set === 'update' ? 'Uploaded and set (verified).' : r.r && r.r.verified ? 'Uploaded and set by YouTube (verified).' : 'Uploaded; YouTube sets it automatically.'}${r.r && r.r.notes && r.r.notes.length ? ' · ' + esc(r.r.notes.join('; ')) : ''}</p>` : r.msg ? `<p class="x-err">${esc(r.msg)}</p>` : '';
+      const btns = (r.st === 'ok' ? `<button class="x-btn x-btn--sm" data-castudio="${esc(id)}">Open in Studio</button>` : '') + (r.st === 'err' && r.action === 'reconnect' ? '<button class="x-btn x-btn--sm x-btn--grad" data-careconnect="1">Reconnect</button>' : '') + ((r.st === 'err' || r.st === 'skip') && !S.ca.running ? `<button class="x-btn x-btn--sm" data-caretry="${esc(id)}">Retry</button>` : '') + (r.st === 'err' && r.via === 'studio' && r.code !== 'WRONG_CHANNEL' && !S.ca.running ? `<button class="x-btn x-btn--sm" data-caapi="${esc(id)}">Try with YouTube API</button>` : '');
       return `<div class="x-lv-row" data-cares="${esc(id)}"><div class="x-lv-main"><p style="font:var(--type-body-strong)">${esc(nameOf(id))}</p>${chip}${info}</div>${btns}</div>`;
     }).join('');
   }
-  async function caRunOne(id) {
-    S.ca.results[id] = { st: 'run', text: 'Uploading…' }; renderChannelArt();
-    try { const r = await dp.call('banner:apply', { channelId: id, bytes: S.ca.img.bytes, mime: S.ca.img.mime }); S.ca.results[id] = { st: 'ok', r }; }
-    catch (e) { S.ca.results[id] = { st: 'err', msg: e.message, action: e.action, code: e.code }; }
+  async function caRunOne(id, how) {
+    const via = how || S.ca.method;
+    S.ca.results[id] = { st: 'run', text: via === 'studio' ? 'Studio: switching channel, Branding > Banner…' : 'Uploading…' }; renderChannelArt();
+    try {
+      const r = via === 'studio'
+        ? await dp.call('banner:studio', { channelId: id, dataUrl: S.ca.img.dataUrl, mime: S.ca.img.mime, name: S.ca.img.name })
+        : await dp.call('banner:apply', { channelId: id, bytes: S.ca.img.bytes, mime: S.ca.img.mime });
+      S.ca.results[id] = { st: 'ok', r, via };
+    } catch (e) { S.ca.results[id] = { st: 'err', msg: e.message, action: e.action, code: e.code, via }; }
     renderChannelArt();
     return S.ca.results[id];
   }
-  async function caApply(onlyIds) {
+  async function caApply(onlyIds, how) {
     const err = $('ca-error'); err.hidden = true; const fail = (m) => { err.textContent = m; err.hidden = false; };
     if (S.ca.running) return;
     if (!S.ca.img) return fail('Choose an image first.');
@@ -1786,7 +1793,7 @@
     let ok = 0, bad = 0;
     try {
       for (let k = 0; k < ids.length; k++) {
-        const r = await caRunOne(ids[k]);
+        const r = await caRunOne(ids[k], how);
         if (r.st === 'ok') ok++; else bad++;
         if (r.code === 'QUOTA') { for (const id of ids.slice(k + 1)) { S.ca.results[id] = { st: 'skip', msg: 'Skipped: YouTube API quota reached.' }; bad++; } break; }
       }
@@ -1797,6 +1804,7 @@
   $('ca-file').addEventListener('change', async () => { const f = $('ca-file').files && $('ca-file').files[0]; if (!f) return; try { await caLoad(f, false); } catch (e) { showError(e); } });
   $('ca-fit').addEventListener('click', async () => { const b = $('ca-fit'); b.disabled = true; try { await caFit(); } catch (e) { showError(e); } finally { b.disabled = false; } });
   $('ca-apply').addEventListener('click', () => caApply());
+  for (const rb of document.querySelectorAll('input[name="ca-method"]')) rb.addEventListener('change', () => { if (!rb.checked) return; S.ca.method = rb.value === 'api' ? 'api' : 'studio'; try { localStorage.setItem('dpw.caMethod', S.ca.method); } catch (_) {} renderChannelArt(); });
   $('ca-chans').addEventListener('click', (e) => {
     if (!e.target.closest('[data-capick]')) return;
     openPicker({ title: 'Set banner on', kinds: ['yt'], yt: S.ca.yt, fb: new Set(), note: 'YouTube channels only. Groups and ★ favourites work here too.', onDone: (yt) => { S.ca.yt.clear(); yt.forEach((id) => S.ca.yt.add(id)); renderChannelArt(); } });
@@ -1805,6 +1813,7 @@
     const st = e.target.closest('[data-castudio]'); if (st) { dp.call('shell:open', `https://studio.youtube.com/channel/${st.dataset.castudio}/editing/images`).catch(showError); return; }
     if (e.target.closest('[data-careconnect]')) { await connectYouTube(); return; }
     const rt = e.target.closest('[data-caretry]'); if (rt) caApply([rt.dataset.caretry]);
+    const ra = e.target.closest('[data-caapi]'); if (ra) caApply([ra.dataset.caapi], 'api');
   });
 
   // ---------- COPYRIGHT ----------

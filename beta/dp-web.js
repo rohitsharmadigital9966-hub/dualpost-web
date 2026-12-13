@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '2.0.1-beta';
+  const VERSION = '2.0.2-beta';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -1205,7 +1205,7 @@
   // ---------- 1.7.0-web: YouTube Studio steps (end screen, cards, community post) through the Helper extension 1.5.0 ----------
   // There is no public API for these. Each step is stored on the job (job.studio[]) and runs after the upload, in the user's own
   // signed-in Chrome, via the extension. "Still processing" -> retried every 5 minutes (up to 3 hours). Keep this tab open.
-  const STUDIO_EXT_MIN = '1.8.1';
+  const STUDIO_EXT_MIN = '1.8.2';
   const STUDIO_LABEL = { rights: 'Rights management', monetize: 'Monetization', endscreen: 'End screen', cards: 'Cards', community: 'Community post' };
   // existing videos ("Fix Ads off"): job-like entries { id, title, yt: { channelId, videoId }, studio: [] } run by the same queue
   const fixes = { list: ls.get('studioFix', []) };
@@ -1249,7 +1249,7 @@
       try { const v = await extSend({ op: 'hello' }, 4000); st = { ok: true, version: (v && v.version) || '' }; } catch (e) { st = { ok: false, error: e.message }; }
       for (const [job, s] of todo) {
         if (!st.ok || verLt(st.version, STUDIO_EXT_MIN)) {
-          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.8.1 in this Chrome (Copyright > Chrome extension setup).';
+          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.8.2 in this Chrome (Copyright > Chrome extension setup).';
           s.nextAt = new Date(Date.now() + 5 * 60 * 1000).toISOString(); s.attempts += 1;
           if (s.attempts > 288) { s.status = 'failed'; }
           continue;
@@ -1379,6 +1379,24 @@
     return { results, log: community.log };
   }
 
+  // 2.0.2: Channel Art through YouTube Studio (Helper 1.8.2): verified channel switch, Customization > Branding > Banner image,
+  // Upload/Change, crop Done, Publish, read back. The API path (banner:apply) stays as the fallback option.
+  async function bannerStudio(o) {
+    const id = String((o && o.channelId) || ''); const acc = store.accounts.find((a) => a.id === id);
+    if (!acc) throw AppError('Choose a YouTube channel.', 'NO_CHANNEL');
+    const st = await extStatus();
+    if (!st.ok) throw AppError('The DualPost Studio Helper extension is not connected. Install it (Copyright > Chrome extension setup), then try again, or choose "YouTube API".', 'NO_EXTENSION');
+    if (!st.studio) throw AppError(MSG_EXT_OLD, 'EXT_OLD');
+    const b64 = String(o.dataUrl || '').replace(/^data:[^,]*;base64,/, '');
+    if (!b64) throw AppError('Choose an image first.', 'NO_IMAGE');
+    const image = `data:${o.mime === 'image/png' ? 'image/png' : 'image/jpeg'};base64,${b64}`;
+    let r;
+    try { r = await extSend({ op: 'studio-banner', type: 'studio-banner', channelId: id, config: { image, fileName: o.name || 'banner.jpg', chName: acc.title || '', chHandle: acc.handle || '' } }, 300000); }
+    catch (e) { throw AppError(e.message, e.code || 'EXT_ERROR'); }
+    if (!r || !r.ok) throw AppError(String((r && r.error) || 'Studio banner failed') + (r && r.step ? ` [step: ${r.step}]` : ''), r && /switch channel|verify channel/.test(r.step || '') ? 'WRONG_CHANNEL' : 'STUDIO_BANNER');
+    return { set: 'studio', verified: !!r.verified, notes: r.note ? [r.note] : [], url: r.url || '' };
+  }
+
   // 1.9.4: scheduled community posts (posted from this tab at the time; keep DualPost open)
   let cmSched = ls.get('cmSched', []);
   const cmSave = () => ls.set('cmSched', cmSched);
@@ -1487,6 +1505,7 @@
     ...CRH,
     'remote:state': () => null,
     'banner:apply': (o) => applyBanner(o || {}),
+    'banner:studio': (o) => bannerStudio(o || {}),
     'gmail:list': () => gmailList(),
     'gmail:connect': () => gmailConnect(),
     'gmail:disconnect': (email) => {
