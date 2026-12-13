@@ -304,7 +304,10 @@ async function swRows(t, withApi) {
     const tag = el.tagName.toLowerCase();
     if (/account-item|channel-switcher|account-section|compact-link/.test(tag)) {
       const d = el.data || (el.__data && el.__data.data) || (el.polymerController && el.polymerController.data) || null;
-      if (d && typeof d === 'object') walk(d, 'dom', el);
+      // 1.8.5: only a single channel ROW element may be clicked; a container (channel-switcher / account-section) holds all rows,
+      // and its center is some other channel (that was the "wrong channel selected" bug)
+      let rowEl = null; if (/account-item/.test(tag)) { rowEl = el; for (let q = el.parentElement; q; q = q.parentElement) if (/account-item/.test(q.tagName.toLowerCase())) { rowEl = null; break; } }
+      if (d && typeof d === 'object') walk(d, 'dom', rowEl);
     }
     if (tag === 'a' && el.getAttribute('href')) {
       const href = el.getAttribute('href');
@@ -353,8 +356,10 @@ async function swRows(t, withApi) {
     return bestA ? bestA.e : null;
   };
   const prep = (e) => { const a = e.closest ? (e.closest('a') || e.querySelector('a')) : null; if (a && a.getAttribute('target')) a.removeAttribute('target'); return a; };
-  let el = (same.find((x) => x.el) || {}).el || null;
-  if (!el) el = byText();
+  // 1.8.5: the row is found by its OWN text first (its @handle line, else its exact name line); the data element only as a fallback
+  const okRow = (e) => { if (!e) return false; const ln = linesOf(e).map((x) => x.toLowerCase()); return ln.length > 0 && ln.length <= 6 && ((hd && ln.includes(hd)) || (!hd && nm && ln[0] === nm) || (nm && ln[0] === nm && (!hd || !ln.some((x) => /^@\S+$/.test(x))))); };
+  let el = byText();
+  if (!el) { const d = (same.find((x) => x.el) || {}).el || null; if (okRow(d)) el = d; }
   if (el) {
     const a = prep(el); // the ↗ row must open in this tab, not a new one
     if (!res.url && a && a.getAttribute('href')) res.url = new URL(a.getAttribute('href'), location.origin).href;
@@ -362,7 +367,16 @@ async function swRows(t, withApi) {
     await new Promise((z) => setTimeout(z, 300));
     let r = el.isConnected === false ? { width: 0, height: 0 } : el.getBoundingClientRect();
     if (!r.width || !r.height) { const e2 = byText(); if (e2) { el = e2; prep(el); r = el.getBoundingClientRect(); } }
-    if (r.width && r.height) { res.x = Math.round(r.left + r.width / 2); res.y = Math.round(r.top + r.height / 2); } // 1.8.2: the row's center
+    if (r.width && r.height) {
+      // 1.8.5: click a point inside the row's name text (left part), and only if what is under that point really is this row
+      const x0 = Math.round(r.left + Math.min(r.width / 2, 120)); const y0 = Math.round(r.top + r.height / 2);
+      let hit = document.elementFromPoint(x0, y0); for (let k = 0; hit && hit.shadowRoot && k < 8; k++) { const h2 = hit.shadowRoot.elementFromPoint(x0, y0); if (!h2 || h2 === hit) break; hit = h2; }
+      let under = false; for (let q = hit; q; q = q.parentElement || (q.getRootNode && q.getRootNode().host) || null) { if (q === el) { under = true; break; } }
+      if (under || okRow(el)) { let rowTxt = ''; for (let q = hit; q && !rowTxt; q = q.parentElement || (q.getRootNode && q.getRootNode().host) || null) { const ln = linesOf(q).map((x) => x.toLowerCase()); if (ln.length >= 2 && ln.length <= 6) rowTxt = ln.join(' | '); }
+        const good = under && (!rowTxt || (hd ? rowTxt.includes(hd) : rowTxt.split(' | ')[0] === nm));
+        if (good) { res.x = x0; res.y = y0; } else res.under = rowTxt || 'nothing';
+      }
+    }
   }
   return { rows: items.length, names, best: res };
 }
@@ -600,7 +614,7 @@ async function sdSwitchTo(tabId, channelId, hint, next) {
     if (s.noGrid) { noGrid += 1; tried.push(`settings #${att}: All channels list did not load`); continue; }
     if (s.ambiguous) { ambiguous = true; tried.push(`settings #${att}: two rows have this name`); break; }
     if (s.notListed) { notListed += 1; tried.push(`settings #${att}: channel not in the list` + (s.r && s.r.names && s.r.names.length ? ' [' + s.r.names.slice(0, 12).join(', ') + ']' : '')); continue; }
-    if (s.notVisible) { tried.push(`settings #${att}: row not visible`); continue; }
+    if (s.notVisible) { tried.push(`settings #${att}: row not visible` + (s.r && s.r.best && s.r.best.under ? ` (under the click point: ${s.r.best.under})` : '')); continue; }
     v = await verifyHere();
     if (v.login) return signin;
     if (v.m.ok) return done(v, 'settings page → All channels → row click');
