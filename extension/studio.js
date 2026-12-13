@@ -413,7 +413,15 @@ function swSearch(q) {
   const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(inp, String(q || ''));
   for (const t of ['input', 'change']) inp.dispatchEvent(new Event(t, { bubbles: true, composed: true }));
   inp.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, composed: true, key: 'a' }));
+  // 1.8.5: Enter, like the user does after typing the name
+  for (const t of ['keydown', 'keypress', 'keyup']) inp.dispatchEvent(new KeyboardEvent(t, { bubbles: true, composed: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
   return true;
+}
+// 1.8.5: MAIN world: what is in "Search your channels" now
+function swSearchVal() {
+  const all = []; const deep = (root) => { for (const el of root.querySelectorAll('*')) { all.push(el); if (el.shadowRoot) deep(el.shadowRoot); } }; if (document.body) deep(document);
+  const inp = all.find((e) => e.tagName === 'INPUT' && /search your channels/i.test((e.getAttribute('placeholder') || '') + ' ' + (e.getAttribute('aria-label') || '')));
+  return inp ? String(inp.value || '') : '';
 }
 // MAIN world, settings page: the "Add or manage your channel(s)" link (opens the list in THIS tab). 1.8.2: shadow DOM aware, text first.
 async function swManage() {
@@ -446,8 +454,11 @@ async function sdSearchFind(tabId, t) {
     const b = await main(tabId, swSearchBox).catch(() => null); if (!b) return r;
     if (b.x !== null) await sdTrustedClick(tabId, b.x, b.y).catch(() => {});
     await sleep(300);
-    await sdTrustedType(tabId, q, false).catch(() => {});
-    if (b.x === null) await main(tabId, swSearch, [q]).catch(() => false);
+    // 1.8.5: like the user: type the name, press Enter -> only that channel stays in the list
+    await sdTrustedType(tabId, q, true).catch(() => {});
+    await sleep(400);
+    const typed = await main(tabId, swSearchVal).catch(() => '');
+    if (b.x === null || String(typed || '').trim().toLowerCase() !== String(q).trim().toLowerCase()) await main(tabId, swSearch, [q]).catch(() => false);
     for (let k = 0; k < 12; k++) { await sleep(700); const r2 = await main(tabId, swRows, [t, false]).catch(() => null); if (r2 && (r2.best || r2.ambiguous)) return r2; if (r2) r = r2; }
   }
   return r;
