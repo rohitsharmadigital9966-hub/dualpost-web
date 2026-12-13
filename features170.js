@@ -19,6 +19,47 @@
   function tagChars(tags) { const l = (tags || []).map((t) => String(t).replace(/^#/, '').trim()).filter(Boolean); return l.reduce((n, t, i) => n + t.length + (/\s/.test(t) ? 2 : 0) + (i ? 1 : 0), 0); }
   const countHtml = (tags) => { const n = tagChars(tags); return `<span class="x7-count${n > 500 ? ' is-over' : ''}">${n} / 500 characters${n > 500 ? ' · YouTube keeps only the first tags that fit' : ''}</span>`; };
 
+  // 2.0.3: Tag SEO score (0-100) from tags + title + description, with fix tips
+  function seoScore(tags, title, desc) {
+    const T = (tags || []).map((t) => String(t).replace(/^#/, '').trim()).filter(Boolean);
+    const low = T.map((t) => t.toLowerCase()); const ti = String(title || '').toLowerCase(); const de = String(desc || '').toLowerCase();
+    const tips = []; let sc = 0; const n = T.length; const chars = tagChars(T);
+    // 1. number of tags (20)
+    if (n >= 8 && n <= 20) sc += 20; else if (n >= 5) sc += 14; else if (n >= 2) sc += 7;
+    if (n < 8) tips.push(`Add more tags: ${n} now, 8 to 20 works best.`); if (n > 25) tips.push('Too many tags: keep the 15 to 20 strongest.');
+    // 2. use of the 500-character space (15)
+    if (chars >= 250 && chars <= 500) sc += 15; else if (chars >= 120) sc += 9; else if (chars > 0) sc += 4;
+    if (chars < 250) tips.push(`Use more of the 500 characters (${chars} used); add song, singer and genre variations.`);
+    if (chars > 500) tips.push('Over 500 characters: YouTube drops the last tags.');
+    // 3. first tag = main keyword and it appears in the title (20)
+    const words = (x) => x.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2);
+    if (n && ti) {
+      const first = low[0]; const fw = words(first);
+      if (ti.includes(first)) sc += 20; else if (fw.length && fw.filter((w) => ti.includes(w)).length / fw.length >= 0.5) sc += 12;
+      else tips.push(`Put your main keyword first and use it in the title ("${T[0]}" is not in the title).`);
+      const inTitle = low.filter((t) => ti.includes(t)).length; if (inTitle < 2) tips.push('Add 2 or 3 tags that match words in the title.');
+    } else if (n) tips.push('Write a title so tags can be matched against it.');
+    // 4. tags that also appear in the description (15)
+    if (n && de) { const f = low.filter((t) => de.includes(t)).length / n; sc += Math.round(15 * Math.min(1, f / 0.4)); if (f < 0.4) tips.push('Use some of your tags naturally in the description (first 2 lines matter most).'); }
+    else if (n) tips.push('Add a description that repeats the main keywords.');
+    // 5. long-tail tags (2 to 5 words) (15)
+    if (n) { const lt = low.filter((t) => { const k = t.split(/\s+/).length; return k >= 2 && k <= 5; }).length / n; sc += Math.round(15 * Math.min(1, lt / 0.5)); if (lt < 0.5) tips.push('Add long-tail tags of 2 to 5 words, like "bhojpuri song 2026" or "singer name new song".'); }
+    // 6. clean tags (15): no duplicates, none too long, no junk symbols
+    if (n) {
+      let c = 15; const dup = low.length - new Set(low).size; const long = T.filter((t) => t.length > 30).length; const junk = T.filter((t) => /[<>@|{}]/.test(t)).length;
+      if (dup) { c -= 6; tips.push(`Remove ${dup} duplicate tag${dup > 1 ? 's' : ''}.`); }
+      if (long) { c -= 4; tips.push(`Shorten ${long} tag${long > 1 ? 's' : ''} longer than 30 characters.`); }
+      if (junk) { c -= 5; tips.push('Remove symbols like < > @ | from tags.'); }
+      sc += Math.max(0, c);
+    }
+    sc = Math.max(0, Math.min(100, sc));
+    return { score: sc, grade: sc >= 75 ? 'good' : sc >= 50 ? 'ok' : 'bad', tips: tips.slice(0, 4) };
+  }
+  function seoHtml(tags, title, desc) {
+    const r = seoScore(tags, title, desc); const col = r.grade === 'good' ? '#34c759' : r.grade === 'ok' ? '#ffcc00' : '#ff8085';
+    return `<div class="dpseo"><div class="dpseo-top"><span>Tag SEO score</span><b class="is-${r.grade}">${r.score}/100 · ${r.grade === 'good' ? 'Good' : r.grade === 'ok' ? 'Average' : 'Weak'}</b><div class="dpseo-bar"><i style="width:${r.score}%;background:${col}"></i></div></div>${r.tips.length ? `<ul>${r.tips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : '<p class="x-tiny" style="margin:4px 0 0">Tags look strong.</p>'}</div>`;
+  }
+
   // ---------- small helpers ----------
   function insertLines(desc, lines, pos) {
     let d = String(desc || '');
@@ -36,7 +77,7 @@
   }
   function extWarnHtml(st) {
     if (!st || st.studio) return '';
-    return `<p class="x7-extwarn">⚠ ${st.ok ? `Update the Helper extension to ${esc(st.min)} (installed: ${esc(st.version)}).` : `End screens, cards and community posts need the DualPost Studio Helper extension 1.8.2 (latest) in this Chrome.`} <a href="dualpost-helper-extension.zip" download>Download</a> · Copyright > Chrome extension setup shows the steps.</p>`;
+    return `<p class="x7-extwarn">⚠ ${st.ok ? `Update the Helper extension to ${esc(st.min)} (installed: ${esc(st.version)}).` : `End screens, cards and community posts need the DualPost Studio Helper extension 1.8.3 (latest) in this Chrome.`} <a href="dualpost-helper-extension.zip" download>Download</a> · Copyright > Chrome extension setup shows the steps.</p>`;
   }
   const chName = (id) => { const c = A.S.accounts.youtube.find((x) => x.id === id); return c ? c.title : 'channel'; };
   async function playlistsFor(chId, fresh) {
@@ -289,7 +330,7 @@
       let done = false; const finish = (v) => { if (done) return; done = true; resolve(v); };
       const r = { ...newRights(), ...(x.rights || {}) }; r.artists = [...(r.artists || [])]; r.genres = [...(r.genres || [])];
       A.modal(`<div class="x7-pick x7-rights"><h3>Rights management</h3>
-        <p class="x-tiny" style="margin-bottom:10px">For channels linked to a CMS (Content ID). Not in the public YouTube API: the DualPost Studio Helper extension 1.8.2 fills Studio's Rights management for this video after the upload (YouTube signed in in this Chrome; keep this tab open).</p>
+        <p class="x-tiny" style="margin-bottom:10px">For channels linked to a CMS (Content ID). Not in the public YouTube API: the DualPost Studio Helper extension 1.8.3 fills Studio's Rights management for this video after the upload (YouTube signed in in this Chrome; keep this tab open).</p>
         <div data-ext></div>
         <div class="x7-grid">
           <div class="x-field"><label>Ownership</label><select data-own><option value="global">Global (all territories)</option><option value="territories">Specific territories</option></select><input type="text" data-terr placeholder="Territories, e.g. IN, NP" hidden/></div>
@@ -532,9 +573,9 @@
         <div class="x-field"><label>More playlists</label><div class="x7-row"><button class="x-btn x-btn--sm" type="button" data-x7="playlists">▶ Choose playlists</button></div></div>
         <div class="x-field"><label for="x7-up-lang">Video language</label><select id="x7-up-lang">${LANGS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
       </div>
-      <div class="x-field"><label>End screen &amp; cards</label><div class="x7-row"><button class="x-btn x-btn--sm" type="button" data-x7="studio">▦ Set up end screen &amp; cards</button><span class="x-hint">Applied in YouTube Studio after processing (Helper extension 1.8.2).</span></div></div>
+      <div class="x-field"><label>End screen &amp; cards</label><div class="x7-row"><button class="x-btn x-btn--sm" type="button" data-x7="studio">▦ Set up end screen &amp; cards</button><span class="x-hint">Applied in YouTube Studio after processing (Helper extension 1.8.3).</span></div></div>
       <label class="x-switch"><input type="checkbox" id="x7-up-setup"/><span class="x-track"></span>Studio setup after upload: save Rights management, Monetization On, Ad suitability</label>
-      <p class="x-hint x7-hint">Fixes "Ads off" on API uploads. Runs in YouTube Studio after processing (Helper extension 1.8.2). Default in Settings.</p>
+      <p class="x-hint x7-hint">Fixes "Ads off" on API uploads. Runs in YouTube Studio after processing (Helper extension 1.8.3). Default in Settings.</p>
       <label class="x-switch"><input type="checkbox" id="x7-up-comm"/><span class="x-track"></span>Create a community post when published</label>
       <textarea id="x7-up-commtext" placeholder="Post text (the video link is added automatically)" hidden style="margin-top:8px;min-height:70px"></textarea>
       <div class="x7-sumrow" id="x7-up-sum"></div>`;
@@ -603,7 +644,13 @@
     // the "+ Create new playlist" option in the playlist select
     const sel = A.$('yt-pl'); if (sel && ![...sel.options].some((o) => o.value === '__new')) sel.insertAdjacentHTML('beforeend', '<option value="__new">+ Create new playlist…</option>');
   }
-  function tagCount() { const el = A && A.$('x7-up-tagcount'); if (el) el.innerHTML = countHtml(A.S.up.tags); }
+  function tagCount() {
+    const el = A && A.$('x7-up-tagcount'); if (el) el.innerHTML = countHtml(A.S.up.tags);
+    let box = A && A.$('x7-up-seo'); const tools = el && el.closest('.x7-tagtools');
+    if (!box && tools) { tools.insertAdjacentHTML('afterend', '<div id="x7-up-seo"></div>'); box = A.$('x7-up-seo'); }
+    if (box) box.innerHTML = seoHtml(A.S.up.tags, (A.$('f-title') || {}).value, (A.$('f-desc') || {}).value);
+  }
+  let seoT = 0; document.addEventListener('input', (e) => { if (e.target && (e.target.id === 'f-title' || e.target.id === 'f-desc')) { clearTimeout(seoT); seoT = setTimeout(tagCount, 250); } });
   // called by publish(): final description + extra YouTube fields for the job
   function upFinalize(desc, primaryPl) {
     const x = up.x; const ch = A.$('up-yt-acct').value;
@@ -630,7 +677,7 @@
     const x = bkX(it);
     return `<div class="x7-bk"><button class="x-btn x-btn--sm" data-x7bk="reuse" data-it="${it.id}" title="Copy details from one of your videos">♻ Reuse details</button><button class="x-btn x-btn--sm" data-x7bk="links" data-it="${it.id}">🔗 Video links</button><button class="x-btn x-btn--sm" data-x7bk="rights" data-it="${it.id}" title="Rights management: Song, Custom ID, Artists, label…">© Rights</button><button class="x-btn x-btn--sm" data-x7bk="artist" data-it="${it.id}" title="Singer line + tag in the description">🎤 Singer</button><button class="x-btn x-btn--sm" data-x7bk="playlists" data-it="${it.id}">▶ Playlists</button><button class="x-btn x-btn--sm" data-x7bk="studio" data-it="${it.id}">▦ End screen &amp; cards</button><button class="x-btn x-btn--sm" data-x7bk="more" data-it="${it.id}" title="Tags, link position, language, community post">⋯</button></div>
       <div class="x7-sumrow" data-x7sum="${it.id}">${summaryHtml({ ...x, setup: false }, bkCh(it))}${bkRowFlags(it)}</div>
-      ${it.open ? `<div class="x7-row x7-tagtools">${countHtml(A.tagList(it.tags))}<button class="x-btn x-btn--sm" data-x7bk="suggest" data-it="${it.id}">✦ Suggest tags</button><button class="x-btn x-btn--sm" data-x7bk="copytags" data-it="${it.id}">⧉ Copy tags</button></div>` : ''}`;
+      ${it.open ? `<div class="x7-row x7-tagtools">${countHtml(A.tagList(it.tags))}<button class="x-btn x-btn--sm" data-x7bk="suggest" data-it="${it.id}">✦ Suggest tags</button><button class="x-btn x-btn--sm" data-x7bk="copytags" data-it="${it.id}">⧉ Copy tags</button></div>${seoHtml(A.tagList(it.tags), it.title, it.desc)}` : ''}`;
   }
   function bkRowFlags(it) {
     const x = bkX(it); const e = bkEffective(it); const f = [];
@@ -867,7 +914,7 @@
     const yt = A.S.accounts.youtube; if (!yt.length) return A.toast('Connect a YouTube channel first.', 'error');
     const sc = setupCfg();
     A.modal(`<div class="x7-pick"><h3>Fix "Ads off" for existing videos</h3>
-      <p class="x-tiny" style="margin-bottom:10px">For videos already uploaded: saves Rights management (applies your upload policy), turns Monetization On and submits Ad suitability "None of the above" in YouTube Studio, through the Helper extension 1.8.2 in this Chrome.</p>
+      <p class="x-tiny" style="margin-bottom:10px">For videos already uploaded: saves Rights management (applies your upload policy), turns Monetization On and submits Ad suitability "None of the above" in YouTube Studio, through the Helper extension 1.8.3 in this Chrome.</p>
       <div data-ext></div>
       <div class="x-field"><label>Channel</label><select data-ch>${yt.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join('')}</select></div>
       <div class="x-field"><label>Videos</label><div class="x7-row"><button class="x-btn x-btn--sm" data-pick>+ Choose videos</button><span class="x-tiny" data-n>None chosen</span></div><div class="x7-sumrow" data-sel></div></div>
@@ -924,7 +971,7 @@
     const ch = box.querySelector('[data-l="ch"]'); const vid = box.querySelector('[data-l="vid"]'); const st = box.querySelector('[data-l="st"]');
     const fill = async () => {
       try { const v = await dp().call('studio:recentVideos', ch.value); vid.innerHTML = v.map((x) => `<option value="${esc(x.id)}">${esc(x.title)} (${esc(x.id)})</option>`).join('') || '<option value="">No uploads yet: paste a video ID</option>'; } catch (_) {}
-      try { const all = await dp().call('studio:learnGet'); const L = all && all[ch.value]; st.innerHTML = L ? `✓ Recipe saved for this channel (${L.steps.length} Studio request${L.steps.length === 1 ? '' : 's'}, taught on ${esc(L.title || L.videoId)}). New uploads use it automatically.` : 'No recipe for this channel yet.'; } catch (e) { st.textContent = 'Helper extension 1.8.2 needed: ' + (e.message || e); }
+      try { const all = await dp().call('studio:learnGet'); const L = all && all[ch.value]; st.innerHTML = L ? `✓ Recipe saved for this channel (${L.steps.length} Studio request${L.steps.length === 1 ? '' : 's'}, taught on ${esc(L.title || L.videoId)}). New uploads use it automatically.` : 'No recipe for this channel yet.'; } catch (e) { st.textContent = 'Helper extension 1.8.3 needed: ' + (e.message || e); }
     };
     ch.addEventListener('change', fill); fill();
     box.querySelector('[data-l="forget"]').onclick = async () => { try { await dp().call('studio:learnClear', ch.value); A.toast('Recipe removed', 'ok'); fill(); } catch (e) { A.showError(e); } };
@@ -957,7 +1004,7 @@
     if (!el) { el = document.createElement('div'); el.className = 'x-card'; el.id = 'x7-set'; el.style.marginTop = '14px'; host.insertAdjacentElement('afterend', el); }
     const sc = setupCfg();
     el.innerHTML = `<h3 style="margin-bottom:4px">Studio setup after upload</h3>
-      <p class="x-tiny" style="margin-bottom:10px">Videos uploaded through the YouTube API start with "Ads off" and unsaved Rights management. With this on, the DualPost Studio Helper extension 1.8.2 opens YouTube Studio in your Chrome after processing and saves Rights management, turns Monetization On and submits Ad suitability ("None of the above"). You can switch it off per video.</p>
+      <p class="x-tiny" style="margin-bottom:10px">Videos uploaded through the YouTube API start with "Ads off" and unsaved Rights management. With this on, the DualPost Studio Helper extension 1.8.3 opens YouTube Studio in your Chrome after processing and saves Rights management, turns Monetization On and submits Ad suitability ("None of the above"). You can switch it off per video.</p>
       <div data-ext></div>
       <label class="x-switch"><input type="checkbox" data-k="enabled" ${sc.enabled !== false ? 'checked' : ''}/><span class="x-track"></span>Run Studio setup for every new upload (default)</label>
       <label class="x-switch x7-sw-sm"><input type="checkbox" data-k="viaStudio" ${sc.viaStudio === true ? 'checked' : ''}/><span class="x-track"></span><b>Upload through YouTube Studio</b> (experimental, off by default): Rights management, Monetization and Ad suitability are filled in Studio's upload dialog while the file uploads, like doing it by hand. Needs Helper 1.7.0; keep this tab open.</label>

@@ -125,3 +125,21 @@
 .x7-sach button[data-sadel] { border-left: 1px solid var(--x-line-2, #333); color: #ff8085; padding: 4px 7px; }
 .x7-sach button[data-sadel]:hover { background: rgba(255,128,133,.15); }
 .x7-sach.is-on { border-color: #3ecf8e; }
+/* 2.0.3 channel analytics */
+.dpya-table { width: 100%; border-collapse: collapse; font: var(--type-caption); }
+.dpya-table th { text-align: left; color: #8e8e93; font-weight: 600; padding: 6px 8px; border-bottom: 1px solid rgba(255,255,255,.08); white-space: nowrap; }
+.dpya-table td { padding: 8px; border-bottom: 1px solid rgba(255,255,255,.05); vertical-align: top; }
+.dpya-table tr.dpya-top td { padding-top: 0; border-bottom: 1px solid rgba(255,255,255,.08); }
+.dpya-table a { color: #a5b4ff; }
+.dpya-chg { font-size: 11px; margin-left: 4px; }
+.dpya-chg.is-up { color: #34c759; } .dpya-chg.is-down { color: #ff8085; }
+.dpya-days { margin-right: 6px; }
+.dpya .x-stat { background: rgba(255,255,255,.03); border-radius: 12px; padding: 10px 12px; }
+/* 2.0.3 tag SEO score */
+.dpseo { margin-top: 8px; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.03); border: 1px solid rgba(255,255,255,.07); font: var(--type-caption); }
+.dpseo-top { display: flex; align-items: center; gap: 10px; }
+.dpseo-bar { flex: 1; height: 6px; border-radius: 3px; background: rgba(255,255,255,.08); overflow: hidden; }
+.dpseo-bar i { display: block; height: 100%; border-radius: 3px; }
+.dpseo b.is-good { color: #34c759; } .dpseo b.is-ok { color: #ffcc00; } .dpseo b.is-bad { color: #ff8085; }
+.dpseo ul { margin: 6px 0 0 16px; padding: 0; color: #b0b0b8; }
+.dpseo li { margin: 2px 0; }

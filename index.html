@@ -6,8 +6,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <title>DualPost Studio Web (Test)</title>
-  <link rel="stylesheet" href="styles.css?v=202" />
-  <link rel="stylesheet" href="web.css?v=202" />
+  <link rel="stylesheet" href="styles.css?v=203" />
+  <link rel="stylesheet" href="web.css?v=203" />
 </head>
 <body>
 <div class="dpw-banner" role="note">TEST VERSION, online · DualPost Studio Web</div>
@@ -50,6 +50,7 @@
           <div class="x-right"><button class="x-btn" type="button" id="dash-refresh">↻ Refresh views</button><button class="x-btn x-btn--grad" type="button" data-go="upload">+ <span data-i18n="nav.upload">New Upload</span></button></div>
         </div>
         <div class="x-grid4" id="dash-stats"></div>
+        <div class="x-card dpya" id="dash-ya" style="margin-top:14px"></div>
         <div class="x-card" style="margin-top:14px">
           <div class="x-head" style="margin-bottom:12px"><div><h2 style="font:var(--type-body-strong)" data-i18n="recent">Recent uploads</h2></div><div class="x-right"><button class="x-btn" type="button" data-go="history">See all</button></div></div>
           <div class="x-list" id="dash-recent"></div>
@@ -288,7 +289,7 @@
         </div>
       </section>
 
-      <!-- COMMUNITY (1.7.0-web, via the Helper extension 1.8.2) -->
+      <!-- COMMUNITY (1.7.0-web, via the Helper extension 1.8.3) -->
       <section class="x-screen" id="s-community">
         <div class="x-head"><div><h2>Community</h2><p>Create a community post on one or more YouTube channels.</p></div></div>
         <div class="x-ca-grid">
@@ -307,7 +308,7 @@
           </div>
           <div class="x-card">
             <div id="cm-ext"></div>
-            <p class="x-note" style="margin:8px 0 12px">YouTube has no public API for community posts. The DualPost Studio Helper extension 1.8.2 makes the post in your own Chrome, where YouTube must be signed in with the account that owns or manages the channel. The channel must be eligible for community posts; if the post box is missing, the error is shown below. Posting for a brand channel switches youtube.com in that Chrome to that channel.</p>
+            <p class="x-note" style="margin:8px 0 12px">YouTube has no public API for community posts. The DualPost Studio Helper extension 1.8.3 makes the post in your own Chrome, where YouTube must be signed in with the account that owns or manages the channel. The channel must be eligible for community posts; if the post box is missing, the error is shown below. Posting for a brand channel switches youtube.com in that Chrome to that channel.</p>
             <div class="x-head" style="margin-bottom:8px"><div><h3>Recent posts</h3></div><div class="x-right"><button class="x-btn x-btn--sm" type="button" id="cm-clear">Clear list</button></div></div>
             <div class="x-list" id="cm-log"></div>
           </div>
@@ -334,7 +335,7 @@
             <div class="x-field"><label>YouTube channels</label><div class="x-bk-chans" id="ca-chans"></div></div>
             <div class="x-field"><label>How to set it</label>
               <div style="display:flex;flex-direction:column;gap:4px">
-                <label style="display:flex;gap:8px;align-items:center"><input type="radio" name="ca-method" value="studio" checked/> YouTube Studio via the Helper extension 1.8.2 (recommended)</label>
+                <label style="display:flex;gap:8px;align-items:center"><input type="radio" name="ca-method" value="studio" checked/> YouTube Studio via the Helper extension 1.8.3 (recommended)</label>
                 <label style="display:flex;gap:8px;align-items:center"><input type="radio" name="ca-method" value="api"/> YouTube API (fallback, uses each channel's login in Accounts)</label>
               </div>
               <p class="x-tiny" style="margin-top:4px">Studio: this Chrome is switched to each channel (checked on youtube.com/account "Your channel"), then Customization > Branding > Banner image > Upload/Change > Done > Publish. A channel that does not switch correctly is stopped and nothing is changed on it. · Har channel par pehle switch verify hota hai; galat channel par kuch nahi badalta.</p>
@@ -411,14 +412,14 @@
   <div class="x-foot"><span id="foot-left">Ready</span><span id="foot-right"></span></div>
 </div>
 <div class="x-toasts" id="toasts"></div>
-<script src="sttext.js?v=202"></script>
+<script src="sttext.js?v=203"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
-<script src="config.js?v=202"></script>
-<script src="copyright-web.js?v=202"></script>
-<script src="mailtext.js?v=202"></script>
-<script src="dp-web.js?v=202"></script>
-<script src="crtext.js?v=202"></script>
-<script src="features170.js?v=202"></script>
-<script src="app.js?v=202"></script>
+<script src="config.js?v=203"></script>
+<script src="copyright-web.js?v=203"></script>
+<script src="mailtext.js?v=203"></script>
+<script src="dp-web.js?v=203"></script>
+<script src="crtext.js?v=203"></script>
+<script src="features170.js?v=203"></script>
+<script src="app.js?v=203"></script>
 </body>
 </html>
