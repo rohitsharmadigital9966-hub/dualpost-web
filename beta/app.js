@@ -685,8 +685,9 @@
   const YA = { data: null, busy: false, days: 28 };
   const inr = (n) => '₹' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: n < 100 ? 2 : 0 });
   function yaChange(c) { if (c.prevViews == null || !c.prevViews) return ''; const p = Math.round(((c.views - c.prevViews) / c.prevViews) * 100); return `<span class="dpya-chg ${p >= 0 ? 'is-up' : 'is-down'}">${p >= 0 ? '▲' : '▼'} ${Math.abs(p)}%</span>`; }
+  const YA_OFF = true; // 2.0.8: Channel analytics card switched off for now (user 2026-12-14)
   function renderYA() {
-    const el = $('dash-ya'); if (!el) return; const d = YA.data;
+    const el = $('dash-ya'); if (!el) return; if (YA_OFF) { el.hidden = true; el.innerHTML = ''; return; } const d = YA.data;
     const head = `<div class="x-head" style="margin-bottom:10px"><div><h2 style="font:var(--type-body-strong)">Channel analytics</h2><p class="x-tiny">${d ? `Last ${d.days} days${(d.channels.find((c) => c.ok) || {}).from ? ` (${esc(d.channels.find((c) => c.ok).from)} to ${esc(d.channels.find((c) => c.ok).to)})` : ''} · updated ${fmtDate(d.at)} · revenue is YouTube's estimate in ₹` : 'Real views, watch time, subscribers and estimated revenue for every connected channel.'}</p></div><div class="x-right"><select class="x-select dpya-days" aria-label="Period">${[7, 28, 90].map((n) => `<option value="${n}"${n === YA.days ? ' selected' : ''}>Last ${n} days</option>`).join('')}</select><button class="x-btn" type="button" data-ya="refresh"${YA.busy ? ' disabled' : ''}>${YA.busy ? '<span class="x-spin"></span> Loading…' : '↻ Refresh analytics'}</button></div></div>`;
     if (!d) { el.innerHTML = head + `<div class="x-empty">Click Refresh analytics.</div>`; return; }
     const tot = d.channels.filter((c) => c.ok).reduce((s, c) => ({ v: s.v + c.views, w: s.w + c.watchHours, s: s.s + c.subs, r: s.r + (c.revenue || 0) }), { v: 0, w: 0, s: 0, r: 0 });
@@ -703,7 +704,7 @@
   }
   $('dash-ya') && $('dash-ya').addEventListener('click', (e) => { if (e.target.closest('[data-ya="refresh"]')) refreshYA(); });
   $('dash-ya') && $('dash-ya').addEventListener('change', (e) => { if (e.target.classList.contains('dpya-days')) { YA.days = Number(e.target.value) || 28; refreshYA(); } });
-  (async () => { try { YA.data = await dp.call('analytics:get'); if (YA.data) YA.days = YA.data.days || 28; } catch (_) {} renderYA(); const age = YA.data ? Date.now() - new Date(YA.data.at).getTime() : Infinity; if (YA.data && YA.data.channels.some((c) => c.ok) && age > 3 * 3600e3) setTimeout(() => { if (S.accounts && S.accounts.youtube && S.accounts.youtube.length) refreshYA(); }, 6000); })();
+  (async () => { if (YA_OFF) { renderYA(); return; } try { YA.data = await dp.call('analytics:get'); if (YA.data) YA.days = YA.data.days || 28; } catch (_) {} renderYA(); const age = YA.data ? Date.now() - new Date(YA.data.at).getTime() : Infinity; if (YA.data && YA.data.channels.some((c) => c.ok) && age > 3 * 3600e3) setTimeout(() => { if (S.accounts && S.accounts.youtube && S.accounts.youtube.length) refreshYA(); }, 6000); })();
   $('dash-refresh').addEventListener('click', (e) => { refreshStats(e.currentTarget); refreshYA(); });
   $('h-refresh').addEventListener('click', (e) => refreshStats(e.currentTarget));
 
