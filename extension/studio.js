@@ -693,6 +693,31 @@ async function sdStudioCheck(tabId, channelId, au) {
   const ok = !bad && (cfg.ch === channelId || (!cfg.ch && cfg.urlCh === channelId));
   return { ok, cfg, href, bad, active: cfg.ch || '' };
 }
+// 1.8.6: after a VERIFIED youtube.com switch, open Studio the ways a person would, until Studio itself is on the target channel:
+// /channel/<id>?authuser=N, Studio home ?authuser=N (redirects to the account's ACTIVE channel = the one just selected), then both
+// without authuser. (Studio refused /channel/<id>?authuser=4 for a brand channel although youtube.com had switched.)
+async function sdStudioAfterSwitch(tabId, channelId, au) {
+  const tries = []; const urls = [];
+  if (au !== null && au !== undefined && au !== '') { urls.push(['id', `https://studio.youtube.com/channel/${channelId}?authuser=${au}`]); urls.push(['home', `https://studio.youtube.com/?authuser=${au}`]); }
+  urls.push(['home', 'https://studio.youtube.com/']); urls.push(['id', `https://studio.youtube.com/channel/${channelId}`]);
+  let last = null;
+  for (const [kind, u] of urls) {
+    const href = await sdNav(tabId, u).catch(() => '');
+    if (isLoginUrl(href)) return { login: true, href };
+    if (kind === 'home') { for (let k = 0; k < 20; k++) { const cu = await chrome.tabs.get(tabId).then((x) => x.url || '', () => ''); if (/\/channel\/UC[\w-]{22}/.test(cu)) break; await sleep(500); } }
+    let cfg = null; for (let k = 0; k < 20 && !(cfg && cfg.key); k++) { cfg = await main(tabId, pageCfg).catch(() => null); if (!(cfg && cfg.key)) await sleep(400); }
+    const bad = await main(tabId, noPerm).catch(() => false);
+    const active = (cfg && (cfg.ch || cfg.urlCh)) || '';
+    last = { ok: false, href, bad, active, cfg };
+    if (cfg && cfg.key && !bad && active === channelId) {
+      // Studio home landed on the target: go to its /channel/<id> page so later steps start from the usual place
+      if (kind === 'home' && !/\/channel\//.test(href || '')) await sdNav(tabId, `https://studio.youtube.com/channel/${channelId}`).catch(() => '');
+      return { ok: true, cfg, href, via: kind + ' ' + u.replace(/^https:\/\/studio\.youtube\.com/, '') };
+    }
+    tries.push(u.replace(/^https:\/\/studio\.youtube\.com/, '') + ' -> ' + (bad ? 'no permission' : active ? 'Studio on ' + active : 'not loaded'));
+  }
+  return { ...(last || { ok: false }), tries };
+}
 async function sdOpenChannel(tabId, channelId, hint) {
   const known = await sdAuGet(channelId);
   // 1. Studio may already be on this channel (one try, on the remembered verified account if there is one; no authuser guessing)
@@ -702,13 +727,14 @@ async function sdOpenChannel(tabId, channelId, hint) {
   // 2. switch youtube.com to exactly this channel (verified), then Studio on that account
   const sw = await sdSwitchTo(tabId, channelId, hint, `https://studio.youtube.com/channel/${channelId}`);
   if (sw.ok) {
-    s = await sdStudioCheck(tabId, channelId, sw.au);
-    if (s.ok) return { ok: true, au: sw.au, cfg: { ...s.cfg, del: s.cfg.del || sw.pageId || '' } };
+    s = await sdStudioAfterSwitch(tabId, channelId, sw.au);
+    if (s.login) return { ok: false, error: 'YouTube Studio ne sign-in maanga. / YouTube Studio asked for a sign-in.', step: 'sign-in' };
+    if (s.ok) { let au = sw.au; try { const v = await main(tabId, () => { try { const x = window.ytcfg && window.ytcfg.get && window.ytcfg.get('SESSION_INDEX'); return x === undefined || x === null || x === '' ? null : Number(x); } catch (_) { return null; } }); if (v !== null && v !== undefined) au = v; } catch (_) {} await sdAuSet(channelId, { au, pageId: s.cfg.del || sw.pageId || '' }); return { ok: true, au, cfg: { ...s.cfg, del: s.cfg.del || sw.pageId || '' } }; }
   }
   // 3. Studio still says "you don't have permission": its own Switch account button, then this channel (like the user does)
   try { const r = await sdSwitchInStudio(tabId, channelId, hint); if (r && r.ok) return r; } catch (_) {}
   if (!sw.ok) return sw;
-  return { ok: false, step: 'open channel', error: `youtube.com is channel par switch ho gaya, par YouTube Studio ne ise nahi khola. / youtube.com switched to this channel, but YouTube Studio still refused it${s.active ? ' (Studio is on ' + s.active + ')' : ''}${s.bad ? ': "you don\'t have permission"' : ''}. The Google login needs Owner/Manager access to this channel in Studio.` };
+  return { ok: false, step: 'open channel', error: `youtube.com is channel par switch ho gaya, par YouTube Studio ne ise nahi khola. / youtube.com switched to this channel, but YouTube Studio still refused it${s.active ? ' (Studio is on ' + s.active + ')' : ''}${s.bad ? ': "you don\'t have permission"' : ''}. Tried: ${(s.tries || []).join('; ') || '-'}.` };
 }
 // MAIN world, any YouTube page: where to click. mode 'btn' = the "Switch account" button, 'ch' = this channel's row
 async function stPoint(mode, name, handle) {
