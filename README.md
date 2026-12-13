@@ -40,3 +40,4 @@ Limits:
 - Monetization waits until Rights management is really Done (and fails with a clear reason if Rights failed).
 - Helper: the Studio window now closes about 10 s after the last step (the old 5-minute timer died when Chrome put the extension to sleep), a left-over window is closed when the extension wakes, and the Google account slot per channel is remembered so Studio opens on the right account at once (much faster).
 - Update: remove the old Helper extension and Load unpacked `dualpost-helper-extension.zip` again (1.5.3), then "↻ Retry Studio setup" on failed videos.
+
