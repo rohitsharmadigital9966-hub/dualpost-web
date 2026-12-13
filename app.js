@@ -674,7 +674,7 @@
       <div class="x-card x-stat"><span class="x-lab"><span class="x-chip x-chip--yt">YT</span> Total views (app uploads)</span><span class="x-fig">${fmtNum(ytViews)}</span><span class="x-tag">${statsAt ? 'Updated ' + fmtDate(statsAt) : 'Click Refresh views'}</span></div>
       <div class="x-card x-stat"><span class="x-lab"><span class="x-chip x-chip--fb">FB</span> Total views (app uploads)</span><span class="x-fig">${fmtNum(fbViews)}</span><span class="x-tag">${statsAt ? 'Updated ' + fmtDate(statsAt) : 'Click Refresh views'}</span></div>`;
     const recent = S.jobs.slice(0, 5);
-    $('dash-recent').innerHTML = recent.length ? recent.map((j) => `<div class="x-row">${thumbFor(j)}<div class="x-qrow-meta"><p class="x-rowtitle">${esc(j.title)}</p><p class="x-tiny">${j.file.isShort ? 'Short + Reel' : 'Video'} · ${esc(j.file.durationText || '')}</p>${window.DP170 ? DP170.studioMini(j) : ''}</div>${platChip(j, 'yt')}${platChip(j, 'fb')}<span class="x-tiny">${fmtDay(j.createdAt)}</span>${copyLinkBtn(j)}${j.yt.videoId || j.fb.videoId ? `<button class="x-btn x-btn--sm" data-edit="${j.id}" title="Edit">✎</button>` : ''}<button class="x-btn x-btn--sm x-btn--danger" data-vdel="${j.id}" title="Delete">🗑</button></div>`).join('')
+    $('dash-recent').innerHTML = recent.length ? recent.map((j) => `<div class="x-row">${thumbFor(j)}<div class="x-qrow-meta"><p class="x-rowtitle">${esc(j.title)}</p><div class="dp-chtags">${chTag(j)}</div><p class="x-tiny">${j.file.isShort ? 'Short + Reel' : 'Video'} · ${esc(j.file.durationText || '')}</p>${window.DP170 ? DP170.studioMini(j) : ''}</div>${platChip(j, 'yt')}${platChip(j, 'fb')}<span class="x-tiny">${fmtDay(j.createdAt)}</span>${copyLinkBtn(j)}${j.yt.videoId || j.fb.videoId ? `<button class="x-btn x-btn--sm" data-edit="${j.id}" title="Edit">✎</button>` : ''}<button class="x-btn x-btn--sm x-btn--danger" data-vdel="${j.id}" title="Delete">🗑</button></div>`).join('')
       : '<div class="x-empty">No uploads yet. <button class="x-btn x-btn--grad" data-go="upload" style="margin-left:8px">+ Upload your first video</button></div>';
   }
   async function refreshStats(btn) {
@@ -687,7 +687,7 @@
   function yaChange(c) { if (c.prevViews == null || !c.prevViews) return ''; const p = Math.round(((c.views - c.prevViews) / c.prevViews) * 100); return `<span class="dpya-chg ${p >= 0 ? 'is-up' : 'is-down'}">${p >= 0 ? '▲' : '▼'} ${Math.abs(p)}%</span>`; }
   function renderYA() {
     const el = $('dash-ya'); if (!el) return; const d = YA.data;
-    const head = `<div class="x-head" style="margin-bottom:10px"><div><h2 style="font:var(--type-body-strong)">Channel analytics</h2><p class="x-tiny">${d ? `Last ${d.days} days (${esc((d.channels.find((c) => c.ok) || {}).from || '')} to ${esc((d.channels.find((c) => c.ok) || {}).to || '')}) · updated ${fmtDate(d.at)} · revenue is YouTube's estimate in ₹` : 'Real views, watch time, subscribers and estimated revenue for every connected channel.'}</p></div><div class="x-right"><select class="x-select dpya-days" aria-label="Period">${[7, 28, 90].map((n) => `<option value="${n}"${n === YA.days ? ' selected' : ''}>Last ${n} days</option>`).join('')}</select><button class="x-btn" type="button" data-ya="refresh"${YA.busy ? ' disabled' : ''}>${YA.busy ? '<span class="x-spin"></span> Loading…' : '↻ Refresh analytics'}</button></div></div>`;
+    const head = `<div class="x-head" style="margin-bottom:10px"><div><h2 style="font:var(--type-body-strong)">Channel analytics</h2><p class="x-tiny">${d ? `Last ${d.days} days${(d.channels.find((c) => c.ok) || {}).from ? ` (${esc(d.channels.find((c) => c.ok).from)} to ${esc(d.channels.find((c) => c.ok).to)})` : ''} · updated ${fmtDate(d.at)} · revenue is YouTube's estimate in ₹` : 'Real views, watch time, subscribers and estimated revenue for every connected channel.'}</p></div><div class="x-right"><select class="x-select dpya-days" aria-label="Period">${[7, 28, 90].map((n) => `<option value="${n}"${n === YA.days ? ' selected' : ''}>Last ${n} days</option>`).join('')}</select><button class="x-btn" type="button" data-ya="refresh"${YA.busy ? ' disabled' : ''}>${YA.busy ? '<span class="x-spin"></span> Loading…' : '↻ Refresh analytics'}</button></div></div>`;
     if (!d) { el.innerHTML = head + `<div class="x-empty">Click Refresh analytics.</div>`; return; }
     const tot = d.channels.filter((c) => c.ok).reduce((s, c) => ({ v: s.v + c.views, w: s.w + c.watchHours, s: s.s + c.subs, r: s.r + (c.revenue || 0) }), { v: 0, w: 0, s: 0, r: 0 });
     const rows = d.channels.map((c) => c.ok
@@ -712,6 +712,9 @@
   $('q-prev').onclick = () => { S.weekStart.setDate(S.weekStart.getDate() - 7); renderQueue(); };
   $('q-next').onclick = () => { S.weekStart.setDate(S.weekStart.getDate() + 7); renderQueue(); };
   $('q-today').onclick = () => { S.weekStart = startOfWeek(new Date()); renderQueue(); };
+  // 2.0.7: which channel / Page each video is on (shown on every video row)
+  const chName = (j) => { const out = []; try { if (j.yt && j.yt.enabled) { const c = (S.accounts.youtube || []).find((x) => x.id === j.yt.channelId); out.push({ k: 'yt', n: c ? c.title : (j.yt.channelTitle || 'YouTube channel'), av: c && c.avatar }); } if (j.fb && j.fb.enabled) { const pg = ((S.accounts.facebook || {}).pages || []).find((x) => x.id === j.fb.pageId); out.push({ k: 'fb', n: pg ? pg.name : 'Facebook Page', av: pg && pg.avatar }); } } catch (_) {} return out; };
+  const chTag = (j) => chName(j).map((c) => `<span class="dp-chtag dp-chtag--${c.k}" title="${c.k === 'yt' ? 'YouTube channel' : 'Facebook Page'}: ${esc(c.n)}">${c.av ? `<img src="${esc(c.av)}" alt="" referrerpolicy="no-referrer"/>` : `<i>${c.k === 'yt' ? 'YT' : 'FB'}</i>`}${esc(c.n)}</span>`).join('');
   // 1.9.6: copy-link button (youtu.be short link + Facebook link) for queue / dashboard rows
   const linkText = (j) => [j.yt && j.yt.videoId ? 'https://youtu.be/' + j.yt.videoId : (j.yt && j.yt.url) || '', j.fb && j.fb.url || ''].filter(Boolean).join('\n');
   const copyLinkBtn = (j) => { const t = linkText(j); return t ? `<button class="x-btn x-btn--sm" data-copy="${esc(t)}" title="${esc(t)}">🔗 Copy link</button>` : (['uploading', 'queued', 'waiting'].includes(j.status) ? '<button class="x-btn x-btn--sm" disabled title="YouTube gives the link when the upload finishes">🔗 Link after upload</button>' : ''); };
@@ -743,7 +746,7 @@
       if (['yt', 'fb'].some((p) => j[p].errorAction === 'reconnect')) btns.push('<button class="x-btn x-btn--sm" data-go="accounts">Reconnect</button>');
       { const cb = copyLinkBtn(j); if (cb) btns.unshift(cb); }
       if (j.status !== 'uploading') btns.push(`<button class="x-btn x-btn--sm x-btn--danger" data-qa="remove" data-id="${j.id}" title="Remove from queue">✕</button>`);
-      return `<div class="x-row" style="align-items:flex-start">${thumbFor(j)}<div class="x-qrow-meta"><p class="x-rowtitle">${esc(j.title)}</p><p class="x-tiny">${j.publishAt ? 'Publish: ' + fmtDate(j.publishAt) : 'Publish now'} · ${j.source === 'watch' ? 'Watch folder' : j.source === 'bulk' ? 'Bulk' : 'Manual'} · ${esc(j.file.name)}${targetNames(j)}</p>${bars}${errs}</div><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${platChip(j, 'yt')}${platChip(j, 'fb')}${statusChip(j)}${btns.join('')}</div></div>`;
+      return `<div class="x-row" style="align-items:flex-start">${thumbFor(j)}<div class="x-qrow-meta"><p class="x-rowtitle">${esc(j.title)}</p><div class="dp-chtags">${chTag(j)}</div><p class="x-tiny">${j.publishAt ? 'Publish: ' + fmtDate(j.publishAt) : 'Publish now'} · ${j.source === 'watch' ? 'Watch folder' : j.source === 'bulk' ? 'Bulk' : 'Manual'} · ${esc(j.file.name)}${targetNames(j)}</p>${bars}${errs}</div><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${platChip(j, 'yt')}${platChip(j, 'fb')}${statusChip(j)}${btns.join('')}</div></div>`;
     }).join('') : '<div class="x-empty">The queue is empty. Scheduled and in-progress uploads appear here.</div>';
   }
   $('q-list').addEventListener('click', async (e) => {
@@ -941,11 +944,11 @@
   function renderHistory() {
     const q = $('h-search').value.toLowerCase(), st = $('h-status').value, pl = $('h-plat').value;
     const rows = S.jobs.filter((j) => ['done', 'scheduled', 'partial', 'failed'].includes(j.status))
-      .filter((j) => !q || j.title.toLowerCase().includes(q) || j.file.name.toLowerCase().includes(q))
+      .filter((j) => !q || j.title.toLowerCase().includes(q) || j.file.name.toLowerCase().includes(q) || chName(j).some((c) => String(c.n).toLowerCase().includes(q)))
       .filter((j) => !st || j.status === st)
       .filter((j) => !pl || j[pl].enabled);
     $('h-body').innerHTML = rows.length ? rows.map((j) => `<tr>
-      <td><div style="display:flex;gap:10px;align-items:center">${thumbFor(j).replace('x-thumb"', 'x-thumb" style="width:64px;height:38px"')}<div style="min-width:0"><b>${esc(j.title)}</b><div class="x-tiny">${esc(j.file.name)}</div></div></div></td>
+      <td><div style="display:flex;gap:10px;align-items:center">${thumbFor(j).replace('x-thumb"', 'x-thumb" style="width:64px;height:38px"')}<div style="min-width:0"><b>${esc(j.title)}</b><div class="dp-chtags">${chTag(j)}</div><div class="x-tiny">${esc(j.file.name)}</div></div></div></td>
       <td>${j.yt.enabled ? '<span class="x-badge-p x-badge-p--yt" style="display:inline-grid">YT</span>' : ''} ${j.fb.enabled ? '<span class="x-badge-p x-badge-p--fb" style="display:inline-grid">FB</span>' : ''}</td>
       <td class="x-tiny">${fmtDate(j.publishAt || j.createdAt)}</td>
       <td class="x-mono">${fmtNum(j.stats && j.stats.ytViews)}</td><td class="x-mono">${fmtNum(j.stats && j.stats.fbViews)}</td>
