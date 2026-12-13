@@ -5,8 +5,8 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '2.0.2-beta';
-  const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'openid', 'email', 'profile'];
+  const VERSION = '2.0.3-beta';
+  const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'https://www.googleapis.com/auth/yt-analytics.readonly', 'https://www.googleapis.com/auth/yt-analytics-monetary.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
   const THUMB_URL = 'https://www.googleapis.com/upload/youtube/v3/thumbnails/set';
@@ -202,7 +202,9 @@
     });
   }
   // ---------- Permanent login (1.9.5): auth code + refresh token via the user's own token server (Google Apps Script) ----------
-  const tokenServer = () => String((store.settings.dev && store.settings.dev.tokenServer) || CFG.tokenServer || '').trim();
+  // 1.9.7: if the login server can't be reached from this browser, fall back to the normal Google login for this session
+  let tsDown = false; try { sessionStorage.removeItem('dp.tsDown'); } catch (_) {} // 2.0.3: retry the login server (now also through the Helper) on every load
+  const tokenServer = () => tsDown ? '' : String((store.settings.dev && store.settings.dev.tokenServer) || CFG.tokenServer || '').trim();
   function requestCode({ hint, pick }) {
     return new Promise((resolve, reject) => {
       const cid = clientId();
@@ -238,6 +240,13 @@
       try { r = await fetch(u, { method: 'POST', body: JSON.stringify(body), redirect: 'follow', credentials: 'omit', cache: 'no-store' }); lastErr = null; break; }
       catch (e) { lastErr = e; }
     }
+    // 2.0.3: page request blocked -> send it through the Helper extension (its requests are not blocked)
+    let viaExt = null;
+    if (lastErr && EXT_ID) {
+      for (const u of urls) { try { viaExt = await extSend({ op: 'ts', url: u, body: JSON.stringify(body) }, 30000); if (viaExt) { lastErr = null; break; } } catch (_) {} }
+    }
+    if (viaExt) { try { j = JSON.parse(viaExt.text); } catch (_) {} r = { status: viaExt.status, json: async () => j }; }
+    if (lastErr) { tsDown = true; try { sessionStorage.setItem('dp.tsDown', '1'); } catch (_) {} throw AppError('Permanent login server is blocked in this browser, so DualPost switched to normal Google login. Click Connect / Reconnect once more.', 'TS_DOWN', 'reconnect'); }
     if (lastErr) throw AppError('Could not reach the login server (' + (lastErr && lastErr.message || 'network') + '). URL used: ' + urls.join(' , ') + '. If an ad-blocker or privacy extension is on, allow script.google.com and script.googleusercontent.com.', 'NETWORK', 'retry', { retryable: true });
     try { j = await r.json(); } catch (_) {}
     if (!j) throw AppError('The login server gave an invalid answer (HTTP ' + r.status + '). Check the Token server URL and that the script is deployed for "Anyone".', 'TS_BAD');
@@ -303,7 +312,7 @@
     const p = (async () => {
       if (a.rt && tokenServer()) {
         try { return await refreshSilent(a); }
-        catch (e) { if (e.code === 'NETWORK') throw e; if (e.code === 'AUTH') { const acc = store.accounts.find((x) => x.id === a.id); if (acc) { acc.rt = ''; saveAccounts(); } } return await askReconnect(a, e); }
+        catch (e) { if (e.code === 'TS_DOWN') return await askReconnect(a, e); if (e.code === 'NETWORK') throw e; if (e.code === 'AUTH') { const acc = store.accounts.find((x) => x.id === a.id); if (acc) { acc.rt = ''; saveAccounts(); } } return await askReconnect(a, e); }
       }
       await loadGis();
       if (tokenServer()) return await askReconnect(a, AppError('Permanent login not set for this channel yet.', 'AUTH'));
@@ -527,6 +536,50 @@
       for (const v of r.items || []) out[v.id] = { views: Number(v.statistics && v.statistics.viewCount) || 0, likes: Number(v.statistics && v.statistics.likeCount) || 0, privacy: v.status && v.status.privacyStatus };
     }
     return out;
+  }
+
+  // ---------- 2.0.3: channel analytics (YouTube Analytics API: views, watch time, subscribers, estimated revenue) ----------
+  const YA = 'https://youtubeanalytics.googleapis.com/v2/reports';
+  const ymd = (d) => d.toISOString().slice(0, 10);
+  async function yaGet(chId, q) {
+    const token = await getToken(chId);
+    let r; try { r = await fetch(`${YA}?${new URLSearchParams(q)}`, { headers: { Authorization: 'Bearer ' + token } }); }
+    catch (_) { throw AppError('Internet connection problem.', 'NETWORK'); }
+    if (r.ok) return r.json();
+    let j = null; try { j = await r.json(); } catch (_) {}
+    const g = (j && j.error) || {}; const msg = String(g.message || `HTTP ${r.status}`); const reason = (g.errors && g.errors[0] && g.errors[0].reason) || g.status || '';
+    if (r.status === 401) { expireToken(chId); throw AppError('Login expired. Click Reconnect for this channel.', 'AUTH'); }
+    if (/insufficient|scope/i.test(msg + reason)) throw AppError('Reconnect this channel once (Accounts > Reconnect) and allow "View YouTube Analytics" to see analytics.', 'NEED_SCOPE');
+    if (/has not been used|is disabled|accessNotConfigured|SERVICE_DISABLED/i.test(msg + reason)) throw AppError('YouTube Analytics API is not turned on in the Google Cloud project yet.', 'API_OFF');
+    throw AppError(msg.slice(0, 200), 'YA_' + r.status, null, { status: r.status });
+  }
+  const sumRow = (j) => { const h = (j.columnHeaders || []).map((x) => x.name); const row = (j.rows && j.rows[0]) || []; const o = {}; h.forEach((n, i) => { o[n] = Number(row[i]) || 0; }); return o; };
+  async function channelAnalytics(chId, days) {
+    const end = new Date(Date.now() - 864e5); const start = new Date(end.getTime() - (days - 1) * 864e5);
+    const pEnd = new Date(start.getTime() - 864e5); const pStart = new Date(pEnd.getTime() - (days - 1) * 864e5);
+    const base = { ids: 'channel==MINE', metrics: 'views,estimatedMinutesWatched,subscribersGained,subscribersLost' };
+    const cur = sumRow(await yaGet(chId, { ...base, startDate: ymd(start), endDate: ymd(end) }));
+    let prev = null; try { prev = sumRow(await yaGet(chId, { ...base, startDate: ymd(pStart), endDate: ymd(pEnd) })); } catch (_) {}
+    let revenue = null, revNote = '';
+    try { revenue = sumRow(await yaGet(chId, { ids: 'channel==MINE', metrics: 'estimatedRevenue', currency: 'INR', startDate: ymd(start), endDate: ymd(end) })).estimatedRevenue; }
+    catch (e) { revNote = e.code === 'NEED_SCOPE' ? 'Reconnect to allow revenue' : (e.status === 403 ? 'Not available (not monetized here, or revenue goes to the CMS)' : e.message); }
+    let top = [];
+    try {
+      const t = await yaGet(chId, { ids: 'channel==MINE', metrics: 'views', dimensions: 'video', sort: '-views', maxResults: '5', startDate: ymd(start), endDate: ymd(end) });
+      const ids = (t.rows || []).map((r) => r[0]); const meta = {};
+      if (ids.length) { const v = await yfetch(chId, 'GET', `${API}/videos?part=snippet&id=${ids.join(',')}`); for (const x of v.items || []) meta[x.id] = x.snippet.title; }
+      top = (t.rows || []).map((r) => ({ id: r[0], title: meta[r[0]] || r[0], views: Number(r[1]) || 0 }));
+    } catch (_) {}
+    return { days, from: ymd(start), to: ymd(end), views: cur.views, watchHours: Math.round(cur.estimatedMinutesWatched / 60), subs: cur.subscribersGained - cur.subscribersLost, prevViews: prev ? prev.views : null, revenue, revNote, top };
+  }
+  async function analyticsAll(days) {
+    days = [7, 28, 90].includes(Number(days)) ? Number(days) : 28;
+    const out = { at: nowIso(), days, channels: [] };
+    for (const a of store.accounts) {
+      try { out.channels.push({ id: a.id, title: a.title, avatar: a.avatar, ok: true, ...(await channelAnalytics(a.id, days)) }); }
+      catch (e) { out.channels.push({ id: a.id, title: a.title, avatar: a.avatar, ok: false, error: e.message, code: e.code }); }
+    }
+    ls.set('analytics', out); return out;
   }
 
   // ---------- uploader (runs in this tab) ----------
@@ -1249,7 +1302,7 @@
       try { const v = await extSend({ op: 'hello' }, 4000); st = { ok: true, version: (v && v.version) || '' }; } catch (e) { st = { ok: false, error: e.message }; }
       for (const [job, s] of todo) {
         if (!st.ok || verLt(st.version, STUDIO_EXT_MIN)) {
-          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.8.2 in this Chrome (Copyright > Chrome extension setup).';
+          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.8.3 in this Chrome (Copyright > Chrome extension setup).';
           s.nextAt = new Date(Date.now() + 5 * 60 * 1000).toISOString(); s.attempts += 1;
           if (s.attempts > 288) { s.status = 'failed'; }
           continue;
@@ -1303,7 +1356,12 @@
     let r;
     try { r = await extSend(stepMessage(job, s), 240000); }
     catch (e) { r = { ok: false, error: e.message }; }
-    if (r && r.ok) { Object.assign(s, { status: 'done', error: null, doneAt: nowIso(), note: r.note || null, result: r.result || null }); return; }
+    if (r && r.ok) {
+      Object.assign(s, { status: 'done', error: null, doneAt: nowIso(), note: r.note || null, result: r.result || null });
+      // 1.9.8: Rights saved with policy "Monetize" (green Policy preview) = monetization is on; mark the Monetization step done
+      if (s.type === 'rights' && r.monetized) { const m = (job.studio || []).find((x) => x.type === 'monetize' && x.status !== 'done'); if (m) Object.assign(m, { status: 'done', error: null, doneAt: nowIso(), note: 'Confirmed in Rights management (Policy preview: Monetize)', result: { monetization: 'On (upload policy)' } }); }
+      return;
+    }
     // 1.9.4: Studio sometimes keeps a greyed Save visible after a good Save ("still shows unsaved changes" / "Save button not found").
     // Read Rights management back; when Song + Artists are there, it is saved.
     if (s.type === 'rights' && r && /unsaved changes|save button was not found|did not keep rights/i.test(String(r.error || ''))) {
@@ -1493,6 +1551,7 @@
     'jobs:createBatch': (inputs) => createBatch(inputs || []),
     'jobs:pause': (id) => pause(id), 'jobs:resume': (id) => resume(id), 'jobs:retry': (id) => retry(id), 'jobs:remove': (id) => remove(id),
     'jobs:refreshStats': () => refreshStats(),
+    'analytics:get': () => ls.get('analytics', null), 'analytics:refresh': (days) => analyticsAll(days),
     'jobs:edit': (id, o) => editJob(id, o || {}),
     'jobs:deleteVideo': (id, o) => deleteJobVideo(id, o || {}),
     'quota:status': () => quotaStatus(),

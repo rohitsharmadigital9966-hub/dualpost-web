@@ -63,6 +63,13 @@ async function webRun(msg) {
   if (msg && SD_OPS.has(msg.op)) return studioRun(msg);
   if (!msg || typeof msg.op !== 'string' || !WEB_OPS.has(msg.op)) throw new Error('unknown op ' + (msg && msg.op));
   if (msg.op === 'hello') return { version: chrome.runtime.getManifest().version, id: chrome.runtime.id, desktopBridge: running };
+  // 1.8.3: login-server relay. The page's own request to script.google.com is blocked in some Chrome setups; the extension's isn't.
+  if (msg.op === 'ts') {
+    const u = String(msg.url || '');
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(u)) throw new Error('ts: only an Apps Script /exec URL is allowed');
+    const r = await fetch(u, { method: 'POST', body: String(msg.body || ''), redirect: 'follow', credentials: 'omit', cache: 'no-store' });
+    return { status: r.status, text: await r.text() };
+  }
   if (msg.op === 'bye') { webClose(); return true; }
   if (msg.op === 'ping' || msg.op === 'ver') return run(null, msg);
   if (msg.op === 'st') return stRun(msg);

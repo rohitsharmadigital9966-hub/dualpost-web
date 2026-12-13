@@ -529,8 +529,9 @@ async function sdSwitchTo(tabId, channelId, hint, next) {
   const tried = []; let lastActive = ''; let notListed = 0; let ambiguous = false; let noGrid = 0;
   const read = async () => { let w = null; for (let k = 0; k < 3 && !w; k++) { w = await main(tabId, ytWho).catch(() => null); if (!w) await sleep(800); } return w; };
   // verify on the settings page (youtube.com/account): account menu + account_advanced + "Your channel: <name>"
-  const verify = async (strict) => {
-    const href = await sdNav(tabId, 'https://www.youtube.com/account').catch(() => '');
+  // 1.8.3: verify on the Google account the switch landed on (authuser), so a channel on a second Gmail can be verified too
+  const verify = async (strict, si) => {
+    const href = await sdNav(tabId, 'https://www.youtube.com/account' + (si !== null && si !== undefined && si !== '' ? `?authuser=${si}` : '')).catch(() => '');
     if (isLoginUrl(href)) return { login: true };
     await sdSettingsWait(tabId, 6);
     const w = await read();
@@ -567,9 +568,11 @@ async function sdSwitchTo(tabId, channelId, hint, next) {
     v = await verifyHere();
     if (v.login) return signin;
     if (v.m.ok) return done(v, 'settings page → All channels → row click');
+    // 1.8.3: check again after a fresh reload, on the account the click landed on (the page can show the old channel until reloaded)
+    { const si = v.w && v.w.si; await sleep(1500); const v2 = await verify(true, si); if (v2.login) return signin; if (v2.m.ok) return done(v2, 'row click (verified after reload)'); if (si) { const v3 = await verify(false, si); if (v3.m && v3.m.ok) return done(v3, 'row click (verified on authuser ' + si + ')'); } }
     tried.push(`settings #${att}: ${v.m.why}`);
   }
-  if (!usedPrimary) {
+  if (!ambiguous) { // 1.8.3: the other ways are tried whenever the settings-page click did not verify (not only when its link is missing)
     // ===== fallback (1.8.1): the link is missing -> channel_switcher?next=..., remembered sign-in, row sign-in link =====
     if (v.lenient && v.lenient.ok) return done({ w: v.w, m: v.lenient }, 'already active');
     const known = await sdAuGet(channelId);
@@ -597,7 +600,7 @@ async function sdSwitchTo(tabId, channelId, hint, next) {
           }
         }
       } finally { await watch.stop(); }
-      v = await verify(false);
+      { let si = null; try { const tb = await chrome.tabs.get(tabId); const m = String(tb.url || '').match(/[?&]authuser=(\d+)/); if (m) si = m[1]; } catch (_) {} if (si === null && how === 'known') si = known.au; v = await verify(false, si); }
       if (v.login) return { ok: false, step: 'sign-in', error: 'YouTube ne sign-in maanga. / youtube.com asked for a sign-in while switching channel.' };
       if (v.m.ok) return done(v, 'fallback ' + how);
       tried.push(how + ': ' + v.m.why);
