@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '2.0.3-beta';
+  const VERSION = '2.0.4-beta';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'https://www.googleapis.com/auth/yt-analytics.readonly', 'https://www.googleapis.com/auth/yt-analytics-monetary.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -241,12 +241,12 @@
       catch (e) { lastErr = e; }
     }
     // 2.0.3: page request blocked -> send it through the Helper extension (its requests are not blocked)
-    let viaExt = null;
+    let viaExt = null; let extWhy = EXT_ID ? '' : 'Helper not set up';
     if (lastErr && EXT_ID) {
-      for (const u of urls) { try { viaExt = await extSend({ op: 'ts', url: u, body: JSON.stringify(body) }, 30000); if (viaExt) { lastErr = null; break; } } catch (_) {} }
+      for (const u of urls) { try { viaExt = await extSend({ op: 'ts', url: u, body: JSON.stringify(body) }, 30000); if (viaExt) { lastErr = null; break; } } catch (e) { extWhy = String((e && e.message) || e).slice(0, 140); } }
     }
     if (viaExt) { try { j = JSON.parse(viaExt.text); } catch (_) {} r = { status: viaExt.status, json: async () => j }; }
-    if (lastErr) { tsDown = true; try { sessionStorage.setItem('dp.tsDown', '1'); } catch (_) {} throw AppError('Permanent login server is blocked in this browser, so DualPost switched to normal Google login. Click Connect / Reconnect once more.', 'TS_DOWN', 'reconnect'); }
+    if (lastErr) { tsDown = true; try { sessionStorage.setItem('dp.tsDown', '1'); } catch (_) {} throw AppError('Permanent login server is blocked in this browser, so DualPost switched to normal Google login. Click Connect / Reconnect once more.' + ' [page: ' + String((lastErr && lastErr.message) || 'network') + '; Helper relay: ' + (/unknown op/i.test(extWhy) ? 'Helper is old, install Helper 1.8.3 and reload it' : (extWhy || 'failed')) + ']', 'TS_DOWN', 'reconnect'); }
     if (lastErr) throw AppError('Could not reach the login server (' + (lastErr && lastErr.message || 'network') + '). URL used: ' + urls.join(' , ') + '. If an ad-blocker or privacy extension is on, allow script.google.com and script.googleusercontent.com.', 'NETWORK', 'retry', { retryable: true });
     try { j = await r.json(); } catch (_) {}
     if (!j) throw AppError('The login server gave an invalid answer (HTTP ' + r.status + '). Check the Token server URL and that the script is deployed for "Anyone".', 'TS_BAD');
