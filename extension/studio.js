@@ -77,6 +77,8 @@ async function sdRun(tabId, func, args) {
 // 1.8.6: the user closed the Helper window = STOP. The running step and every queued step end with { stopped:true } and no new window
 // is opened for them (sdClose() clears sdWin first, so its own close never counts as a stop).
 let sdUserStop = 0;
+// 1.8.8: account switching OFF (user 2026-12-14 21:35: 'pahle jaisa kar do'). Switch code kept; set true to turn it back on.
+var SD_SWITCH = false;
 const SD_STOP_MSG = 'Aapne Helper window band kiya, isliye ye step rok diya gaya. Dobara chalane ke liye Retry dabao. / You closed the Helper window, so this step was stopped. Click Retry to run it again.';
 chrome.windows.onRemoved.addListener((id) => { if (id === sdWin) { sdWin = null; sdTab = null; sdCtx = null; sdUserStop = Date.now(); sdDetach(); } });
 async function sdNav(tabId, url) { const w = waitLoaded(tabId, 45000); await chrome.tabs.update(tabId, { url }); await w; await sleep(600); return (await chrome.tabs.get(tabId)).url; }
@@ -595,6 +597,7 @@ async function sdSettingsSwitch(tabId, t) {
 // switch youtube.com in the Helper's tab to channelId and verify it. { ok, au, pageId, name, handle, via } | { ok:false, error, step }
 async function sdSwitchTo(tabId, channelId, hint, next) {
   const t = await sdTarget(channelId, hint);
+  if (!SD_SWITCH) { const k = await sdAuGet(channelId); return { ok: true, au: k ? k.au : 0, pageId: k ? k.pageId : '', name: t.name, handle: t.handle, via: 'no switch' }; }
   const label = t.name ? `"${t.name}"${t.handle ? ' ' + t.handle : ''} (${channelId})` : channelId;
   const tried = []; let lastActive = ''; let notListed = 0; let ambiguous = false; let noGrid = 0;
   const read = async () => { let w = null; for (let k = 0; k < 3 && !w; k++) { w = await main(tabId, ytWho).catch(() => null); if (!w) await sleep(800); } return w; };
@@ -719,6 +722,22 @@ async function sdStudioAfterSwitch(tabId, channelId, au) {
   return { ...(last || { ok: false }), tries };
 }
 async function sdOpenChannel(tabId, channelId, hint) {
+  if (!SD_SWITCH) { // 1.7.6 behaviour: try Studio on the remembered account, then authuser 0-4; no switching
+    let last = ''; const k = await sdAuGet(channelId); const kn = k ? k.au : undefined;
+    const order = kn === undefined ? [null, 0, 1, 2, 3, 4] : [kn, ...[null, 0, 1, 2, 3, 4].filter((x) => x !== kn)];
+    for (const au of order) {
+      const href = await sdNav(tabId, `https://studio.youtube.com/channel/${channelId}` + (au == null ? '' : `?authuser=${au}`)).catch(() => '');
+      last = href;
+      if (isLoginUrl(href)) { if (au == null) return { ok: false, error: 'Chrome is not signed in to YouTube. Sign in to YouTube in this Chrome, then retry.', step: 'sign-in' }; continue; }
+      let cfg = null;
+      for (let j = 0; j < 20 && !(cfg && cfg.key); j++) { cfg = await main(tabId, pageCfg).catch(() => null); if (!(cfg && cfg.key)) await sleep(400); }
+      if (!cfg || !cfg.key) continue;
+      if (cfg.ch && cfg.ch !== channelId) continue;
+      await sdAuSet(channelId, { au, pageId: cfg.del || '' });
+      return { ok: true, au, cfg };
+    }
+    return { ok: false, error: 'This channel could not be opened in YouTube Studio in this Chrome. Sign in with the Google account that owns or manages it.' + (last ? ` [${String(last).slice(0, 80)}]` : ''), step: 'open channel' };
+  }
   const known = await sdAuGet(channelId);
   // 1. Studio may already be on this channel (one try, on the remembered verified account if there is one; no authuser guessing)
   let s = await sdStudioCheck(tabId, channelId, known ? known.au : null);
@@ -759,6 +778,7 @@ const noPerm = () => /don.t have permission to view this page/i.test(document.bo
 // The Helper catches that tab (openerTabId / new channel_switcher|account tab), clicks the channel row there, closes it, and re-checks
 // Studio in its own tab. If Studio shows the list in place instead (older UI), the row is clicked in the same tab.
 async function sdSwitchInStudio(tabId, channelId, hint) {
+  if (!SD_SWITCH) return null;
   const href = await sdNav(tabId, `https://studio.youtube.com/channel/${channelId}`).catch(() => '');
   if (isLoginUrl(href)) return null;
   await sleep(1500);
@@ -825,6 +845,7 @@ async function cmCreate(mode) {
 async function sdCommunity(tabId, channelId, config) {
   const sw = await sdSwitchTo(tabId, channelId, config, `https://www.youtube.com/channel/${channelId}/posts`);
   if (!sw.ok) return sw;
+  if (!SD_SWITCH) { await sdNav(tabId, `https://www.youtube.com/signin?action_handle_signin=true&authuser=${sw.au || 0}${sw.pageId ? '&pageid=' + encodeURIComponent(sw.pageId) : ''}&next=${encodeURIComponent('/channel/' + channelId + '/posts')}`).catch(() => ''); await sleep(1200); }
   const postsUrl = `https://www.youtube.com/channel/${channelId}/posts` + (sw.au ? `?authuser=${sw.au}` : '');
   const createUrl = `https://www.youtube.com/channel/${channelId}/posts?show_create_dialog=1` + (sw.au ? `&authuser=${sw.au}` : '');
   const href = await sdNav(tabId, createUrl).catch(() => '');
