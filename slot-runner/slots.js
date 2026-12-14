@@ -62,15 +62,16 @@ function chromePath() {
 
 // setup/login window: plain Chrome, NO debugging and NO automation flags, so Google login works normally and no banner shows
 const loginProcs = new Map();
-function openLogin(id, url) {
+// 0.2.0: onExit(id) runs when the USER closes the window (not when closeLogin kills it) -> runner auto-checks the slot
+function openLogin(id, url, onExit) {
   const s = get(id); if (!s) throw new Error('slot not found');
   closeLogin(id);
   const p = spawn(chromePath(), ['--user-data-dir=' + s.dir, '--no-first-run', '--no-default-browser-check', url || ('https://studio.youtube.com/channel/' + id)], { detached: false, stdio: 'ignore' });
-  loginProcs.set(id, p); p.on('exit', () => loginProcs.delete(id));
+  loginProcs.set(id, p); p.on('exit', () => { const mine = loginProcs.get(id) === p; if (mine) loginProcs.delete(id); if (mine && !p.__killed && typeof onExit === 'function') { try { onExit(id); } catch (_) {} } });
   put(id, { status: s.status === 'ready' ? 'ready' : 'login_pending' });
   return { pid: p.pid };
 }
-function closeLogin(id) { const p = loginProcs.get(id); if (p) { try { p.kill(); } catch (_) {} loginProcs.delete(id); } }
+function closeLogin(id) { const p = loginProcs.get(id); if (p) { p.__killed = true; try { p.kill(); } catch (_) {} loginProcs.delete(id); } }
 const loginOpen = (id) => loginProcs.has(id);
 
 function dirSizeMB(dir) {

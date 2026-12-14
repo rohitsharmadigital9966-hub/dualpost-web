@@ -6,7 +6,9 @@ const fs = require('fs');
 const path = require('path');
 const S = require('./slots');
 const B = require('./browser');
-const VERSION = '0.1.0-beta';
+const VERSION = '0.2.0-beta';
+const BETA_URL = 'https://rohitsharmadigital9966-hub.github.io/dualpost-web/beta/';
+const { exec } = require('child_process');
 const PORT = Number(process.env.DP_PORT || 47321);
 const ORIGINS = ['https://rohitsharmadigital9966-hub.github.io', 'http://localhost:8080', 'http://127.0.0.1:8080'];
 
@@ -14,13 +16,37 @@ const ORIGINS = ['https://rohitsharmadigital9966-hub.github.io', 'http://localho
 const TOKEN_FILE = path.join(S.BASE, 'token.txt');
 let TOKEN; try { TOKEN = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); } catch (_) { TOKEN = crypto.randomBytes(12).toString('hex'); fs.writeFileSync(TOKEN_FILE, TOKEN); }
 
+// 0.2.0 auto pairing: until the tool has used the token once, open the beta tool with the token in the #hash (never sent to any server)
+const PAIRED_FILE = path.join(S.BASE, 'paired.txt');
+const isPaired = () => fs.existsSync(PAIRED_FILE);
+function openTool() {
+  const url = BETA_URL + '#dpslot=' + TOKEN;
+  if (process.env.DP_NO_OPEN) return;
+  const cmd = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;
+  exec(cmd, () => {});
+}
+// 0.2.0 auto check: user closed the login window -> verify the slot (Studio on this channel?) and mark it ready, no "Ho gaya" needed
+const autoChecks = new Map(); // channelId -> { at, running, ok, reason }
+function autoCheck(id) {
+  autoChecks.set(id, { at: new Date().toISOString(), running: true });
+  setTimeout(async () => {
+    try {
+      const r = await withSlot(id, () => B.health(id));
+      if (r.ok) S.put(id, { status: 'ready', readyAt: new Date().toISOString() });
+      autoChecks.set(id, { at: new Date().toISOString(), running: false, ok: !!r.ok, reason: r.reason || '' });
+      console.log(`[auto check] ${id}: ${r.ok ? 'READY' : 'fail: ' + r.reason}`);
+    } catch (e) { autoChecks.set(id, { at: new Date().toISOString(), running: false, ok: false, reason: String(e.message || e) }); }
+  }, 1500);
+}
+const openLogin = (id, url) => S.openLogin(id, url, autoCheck);
+
 // global concurrency (default 1): one slot at a time, plus a lock per slot
 let running = 0; const waiters = []; const busy = new Set();
 const acquire = () => new Promise((res) => { const go = () => { const n = Math.max(1, Number(S.settings().concurrency) || 1); if (running < n) { running++; res(); } else waiters.push(go); }; go(); });
 const release = () => { running--; const w = waiters.shift(); if (w) w(); };
 async function withSlot(id, fn) { if (busy.has(id)) throw Object.assign(new Error('Slot abhi busy hai'), { code: 409 }); busy.add(id); await acquire(); try { return await fn(); } finally { release(); busy.delete(id); } }
 
-const view = (s) => s && ({ channelId: s.channelId, title: s.title, email: s.email, status: s.status, createdAt: s.createdAt, readyAt: s.readyAt, lastCheck: s.lastCheck, sizeMB: s.sizeMB, lastRamMB: s.lastRamMB, clonedFrom: s.clonedFrom || '', busy: busy.has(s.channelId), loginOpen: S.loginOpen(s.channelId) });
+const view = (s) => s && ({ channelId: s.channelId, title: s.title, email: s.email, status: s.status, createdAt: s.createdAt, readyAt: s.readyAt, lastCheck: s.lastCheck, sizeMB: s.sizeMB, lastRamMB: s.lastRamMB, clonedFrom: s.clonedFrom || '', busy: busy.has(s.channelId), loginOpen: S.loginOpen(s.channelId), autoCheck: autoChecks.get(s.channelId) || null });
 
 async function body(req) { let b = ''; for await (const c of req) { b += c; if (b.length > 2e6) throw new Error('too big'); } return b ? JSON.parse(b) : {}; }
 
@@ -36,16 +62,17 @@ const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://127.0.0.1');
   if (u.pathname === '/health') return send(200, { ok: true, app: 'dualpost-slot-runner', version: VERSION, paired: req.headers['x-dp-token'] === TOKEN });
   if (req.headers['x-dp-token'] !== TOKEN) return send(401, { error: 'Token galat hai. Runner window mein jo token dikh raha hai wo tool mein daalo.' });
+  if (!isPaired()) { try { fs.writeFileSync(PAIRED_FILE, new Date().toISOString()); } catch (_) {} }
   try {
     const m = u.pathname.match(/^\/slots(?:\/([^/]+)(?:\/(\w+))?)?$/);
     if (u.pathname === '/settings') return send(200, req.method === 'POST' ? S.setSettings(await body(req)) : S.settings());
     if (!m) return send(404, { error: 'not found' });
     const [, id, act] = m;
     if (!id && req.method === 'GET') return send(200, { slots: S.list().map(view) });
-    if (!id && req.method === 'POST') { const b = await body(req); const s = S.create(b); if (b.cloneFrom) S.cloneLogin(b.cloneFrom, s.channelId); S.openLogin(s.channelId); return send(200, view(S.get(s.channelId))); }
+    if (!id && req.method === 'POST') { const b = await body(req); const s = S.create(b); if (b.cloneFrom) S.cloneLogin(b.cloneFrom, s.channelId); openLogin(s.channelId); return send(200, view(S.get(s.channelId))); }
     if (!S.get(id)) return send(404, { error: 'Slot nahi mila' });
     if (!act && req.method === 'DELETE') { S.closeLogin(id); await B.close(id); S.remove(id); return send(200, { ok: true }); }
-    if (act === 'login' && req.method === 'POST') { S.openLogin(id); return send(200, view(S.get(id))); }
+    if (act === 'login' && req.method === 'POST') { openLogin(id); return send(200, view(S.get(id))); }
     if (act === 'done' && req.method === 'POST') { const r = await withSlot(id, () => B.health(id)); if (r.ok) S.put(id, { status: 'ready', readyAt: new Date().toISOString() }); return send(200, { ...r, slot: view(S.get(id)) }); }
     if (act === 'check' && req.method === 'POST') return send(200, await withSlot(id, () => B.health(id)));
     if (act === 'studio' && req.method === 'POST') { await B.openStudio(id); return send(200, { ok: true }); }
@@ -58,4 +85,5 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`Tool mein ye token daalo: ${TOKEN}`);
   console.log(`Slots folder: ${S.SLOT_DIR}`);
   console.log('Ye window khuli rakho. Band karne par slots ka kaam ruk jayega.');
+  if (!isPaired()) { console.log('Beta tool apne aap khul raha hai, token wahan khud jud jayega:'); console.log(BETA_URL + '#dpslot=' + TOKEN); openTool(); }
 });

@@ -1,3 +1,4 @@
+// 2.0.17-beta: auto pairing (#dpslot=), auto slot on Connect, 'sab ke slot' queue, auto check when the login window closes.
 // 2.0.14-beta: Channel Slots (beta only). One Chrome profile per channel, driven by the local DualPost Slot Runner.
 // Studio steps of a channel with a READY slot go to the runner; every other channel keeps the old Helper path.
 (function () {
@@ -6,6 +7,11 @@
   const K = { url: PFX + 'slots.url', token: PFX + 'slots.token', on: PFX + 'slots.on' };
   const cfg = () => ({ url: localStorage.getItem(K.url) || 'http://127.0.0.1:47321', token: localStorage.getItem(K.token) || '', on: localStorage.getItem(K.on) !== '0' });
   let slots = {}; let runnerUp = false; let lastErr = '';
+  const QK = PFX + 'slots.queue';
+  const qGet = () => { try { return JSON.parse(localStorage.getItem(QK) || 'null'); } catch (_) { return null; } };
+  const qSet = (q) => { if (q) localStorage.setItem(QK, JSON.stringify(q)); else localStorage.removeItem(QK); };
+  // auto pairing: Slot Runner opens this page with #dpslot=<token>
+  try { const m = location.hash.match(/dpslot=([a-f0-9]{16,64})/i); if (m) { localStorage.setItem(K.token, m[1]); localStorage.setItem(K.on, '1'); history.replaceState(null, '', location.pathname + location.search); window.__dpSlotPaired = true; } } catch (_) {}
 
   async function api(path, method, body, ms) {
     const c = cfg(); const ac = new AbortController(); const t = setTimeout(() => ac.abort(), ms || 15000);
@@ -36,8 +42,8 @@
   }
 
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const LABEL = { new: 'Naya', login_pending: 'Login baaki', ready: 'Ready', needs_login: 'Login needed', error: 'Error' };
-  const COLOR = { ready: '#16a34a', needs_login: '#dc2626', error: '#dc2626', login_pending: '#d97706', new: '#6b7280' };
+  const LABEL = { new: 'Naya', login_pending: 'Login chal raha', checking: 'Check ho raha', ready: 'Ready', needs_login: 'Login needed', error: 'Error' };
+  const COLOR = { checking: '#2563eb', ready: '#16a34a', needs_login: '#dc2626', error: '#dc2626', login_pending: '#d97706', new: '#6b7280' };
 
   async function render(box) {
     await refresh();
@@ -52,15 +58,18 @@
         <button data-x="save">Save</button>
         <label style="font-size:13px"><input type="checkbox" data-f="on" ${c.on ? 'checked' : ''}> Slots ON</label>
       </div>
-      <div style="font-size:13px;margin-bottom:8px">Runner: ${runnerUp && !lastErr ? '<b style="color:#16a34a">Chal raha hai</b>' : `<b style="color:#dc2626">${esc(lastErr || 'Band')}</b>`}</div>`;
+      <div style="font-size:13px;margin-bottom:8px">Runner: ${runnerUp && !lastErr ? '<b style="color:#16a34a">Chal raha hai</b>' : `<b style="color:#dc2626">${esc(lastErr || 'Band')}</b>`}</div>
+      <div style="font-size:13px;margin:6px 0;padding:8px;border-radius:8px;background:rgba(124,58,237,.12)">Tarika: Chrome window khulegi → usi Gmail se login → Studio mein wahi channel kholo → <b>window band kar do</b>. Check apne aap hoga, Ready ho jayega.</div>
+      ${(() => { const q = qGet(); const left = acc.filter((a) => !slots[a.id] || slots[a.id].status !== 'ready').length; return q ? `<div style="margin:6px 0"><b>Sab ke slot: ${esc(q.cur ? (acc.find((a) => a.id === q.cur) || {}).title || q.cur : '')} chal raha hai</b> (${left} baaki) <button data-x="qstop">Ruko</button></div>` : (runnerUp && !lastErr && left ? `<div style="margin:6px 0"><button data-x="qstart">Sab channels ke slot banao, ek-ek karke (${left})</button></div>` : ''); })()}`;
     for (const [mail, list] of Object.entries(byMail)) {
       h += `<div style="margin-top:10px;font-weight:600">${esc(mail)}</div>`;
       for (const a of list) {
         const s = slots[a.id];
-        const st = s ? s.status : '';
+        const st = s ? (s.autoCheck && s.autoCheck.running ? 'checking' : s.status) : '';
+        const ac = s && s.autoCheck && !s.autoCheck.running && !s.autoCheck.ok && s.status !== 'ready' ? s.autoCheck.reason : '';
         const chk = s && s.lastCheck ? (s.lastCheck.ok ? 'OK' : (s.lastCheck.reason || '')) : '';
         h += `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid rgba(127,127,127,.2)">
-          <span style="flex:1;min-width:140px">${esc(a.title || a.id)}${s ? ` <span style="color:${COLOR[st]};font-size:12px">● ${LABEL[st] || st}</span>` : ''}${s && s.sizeMB != null ? `<span style="font-size:11px;opacity:.7"> · ${s.sizeMB} MB${s.lastRamMB ? ' · RAM ' + s.lastRamMB + ' MB' : ''}${chk ? ' · ' + esc(chk) : ''}</span>` : ''}</span>
+          <span style="flex:1;min-width:140px">${esc(a.title || a.id)}${s ? ` <span style="color:${COLOR[st]};font-size:12px">● ${LABEL[st] || st}</span>` : ''}${s && s.sizeMB != null ? `<span style="font-size:11px;opacity:.7"> · ${s.sizeMB} MB${s.lastRamMB ? ' · RAM ' + s.lastRamMB + ' MB' : ''}${chk ? ' · ' + esc(chk) : ''}</span>` : ''}${ac ? `<br><span style="font-size:12px;color:#dc2626">Auto check: ${esc(ac)}. "Is slot mein dobara login karo" dabao.</span>` : ''}</span>
           ${!s ? `<button data-x="create" data-id="${a.id}" data-t="${esc(a.title)}" data-m="${esc(a.email)}">Slot banao</button>` + (readyIds.length ? `<button data-x="clone" data-id="${a.id}" data-t="${esc(a.title)}" data-m="${esc(a.email)}" title="Ready slot ka Google login copy karo, phir sirf channel chuno">Login copy karke banao</button>` : '') : ''}
           ${s && st !== 'ready' ? `<button data-x="done" data-id="${a.id}">Ho gaya</button><button data-x="login" data-id="${a.id}">🔑 Is slot mein dobara login karo</button>` : ''}
           ${s && st === 'ready' ? `<button data-x="studio" data-id="${a.id}">Studio kholo</button>` : ''}
@@ -75,8 +84,10 @@
 
   async function onClick(e, box, wrap) {
     const b = e.target.closest('button[data-x]'); if (!b) return;
-    const x = b.dataset.x, id = b.dataset.id; const msg = (t) => { const m = box.querySelector('[data-f=msg]'); if (m) m.textContent = t; };
+    const x = b.dataset.x, id = b.dataset.id; const msg = (t) => { lastNote = t; const m = box.querySelector('[data-f=msg]'); if (m) m.textContent = t; };
     if (x === 'close') { wrap.remove(); return; }
+    if (x === 'qstart') { qSet({ cur: '' }); await qTick(); return render(box); }
+    if (x === 'qstop') { qSet(null); return render(box); }
     if (x === 'save') { localStorage.setItem(K.token, box.querySelector('[data-f=token]').value.trim()); localStorage.setItem(K.on, box.querySelector('[data-f=on]').checked ? '1' : '0'); return render(box); }
     b.disabled = true;
     try {
@@ -84,9 +95,9 @@
         const body = { channelId: id, title: b.dataset.t, email: b.dataset.m };
         if (x === 'clone') body.cloneFrom = Object.values(slots).find((s) => s.status === 'ready').channelId;
         await api('/slots', 'POST', body, 30000);
-        await render(box); msg('Chrome window khuli hai. Usme ' + (x === 'clone' ? '' : 'Google login karo, phir ') + 'Studio mein "' + b.dataset.t + '" channel kholo. Uske baad yahan "Ho gaya" dabao.'); return;
+        await render(box); msg('Chrome window khuli hai. Usme ' + (x === 'clone' ? '' : 'Google login karo, phir ') + 'Studio mein "' + b.dataset.t + '" channel kholo, phir window band kar do. Check apne aap hoga.'); return;
       }
-      if (x === 'login') { await api('/slots/' + id + '/login', 'POST'); msg('Chrome window khuli hai. Login karke wahi channel kholo, phir "Ho gaya".'); return; }
+      if (x === 'login') { await api('/slots/' + id + '/login', 'POST'); msg('Chrome window khuli hai. Login karke wahi channel kholo, phir window band kar do.'); return; }
       if (x === 'studio') { await api('/slots/' + id + '/studio', 'POST'); msg('Studio is channel ke slot mein khul gaya.'); return; }
       if (x === 'del') { if (!confirm('Is channel ka slot aur Chrome profile hata dein?')) return; await api('/slots/' + id, 'DELETE'); return render(box); }
       if (x === 'done' || x === 'check') {
@@ -100,6 +111,37 @@
     finally { b.disabled = false; }
   }
 
+  // one slot at a time: create, wait until the user closes the login window and the auto check marks it ready, then the next
+  let qBusy = false;
+  async function qTick() {
+    const q = qGet(); if (!q || qBusy || !cfg().token) return; qBusy = true;
+    try {
+      await refresh(); if (!runnerUp) return;
+      if (q.cur) {
+        const s = slots[q.cur];
+        if (s && s.status !== 'ready' && (s.loginOpen || (s.autoCheck && s.autoCheck.running) || s.busy)) return; // still logging in / checking
+        if (!s || s.status !== 'ready') { qSet(null); note(`"${q.title || q.cur}" ka slot Ready nahi hua (${(s && s.autoCheck && s.autoCheck.reason) || 'login nahi hua'}). Sab ke slot ruk gaye.`); return; }
+      }
+      let acc = []; try { acc = ((await window.dp.call('accounts:list')).youtube) || []; } catch (_) {}
+      const next = acc.find((a) => !slots[a.id] || (slots[a.id].status !== 'ready' && a.id !== q.cur));
+      if (!next) { qSet(null); note('✅ Sab channels ke slot Ready.'); return; }
+      await api('/slots', 'POST', { channelId: next.id, title: next.title, email: next.email }, 30000);
+      qSet({ cur: next.id, title: next.title }); note(`"${next.title}" ki Chrome window khuli: ${next.email || 'uske Gmail'} se login karo, Studio mein channel kholo, window band karo.`);
+    } catch (e) { note('❌ ' + e.message); }
+    finally { qBusy = false; const box = document.querySelector('#dp-slots > div'); if (box && !box.contains(document.activeElement)) render(box).catch(() => {}); }
+  }
+  function note(t) { const m = document.querySelector('#dp-slots [data-f=msg]'); if (m) m.textContent = t; else try { if (window.toast) window.toast(t); } catch (_) {} lastNote = t; }
+  let lastNote = '';
+  // called by dp-web.js right after Connect YouTube: make this channel's slot straight away (Slots ON + runner paired)
+  async function autoCreate(a) {
+    try {
+      if (!a || !a.id || !cfg().on || !cfg().token) return;
+      await refresh(); if (!runnerUp || lastErr || slots[a.id]) return;
+      await api('/slots', 'POST', { channelId: a.id, title: a.title, email: a.email }, 30000);
+      openPanel(); setTimeout(() => note(`"${a.title}" ka slot ban gaya. Khuli Chrome window mein ${a.email || 'usi Gmail'} se login karo, Studio mein channel kholo, phir window band kar do.`), 800);
+    } catch (_) {}
+  }
+
   function openPanel() {
     document.getElementById('dp-slots')?.remove();
     const wrap = document.createElement('div'); wrap.id = 'dp-slots';
@@ -108,7 +150,7 @@
     box.style.cssText = 'background:var(--bg,#fff);color:var(--fg,#111);max-width:720px;width:100%;border-radius:12px;padding:16px;box-shadow:0 10px 40px rgba(0,0,0,.3)';
     wrap.appendChild(box); document.body.appendChild(wrap);
     wrap.addEventListener('click', (e) => { if (e.target === wrap) wrap.remove(); else onClick(e, box, wrap); });
-    box.innerHTML = 'Loading...'; render(box);
+    box.innerHTML = 'Loading...'; render(box).then(() => { if (lastNote) note(lastNote); });
   }
 
   document.addEventListener('DOMContentLoaded', () => {
@@ -116,9 +158,10 @@
     btn.textContent = '🧩 Channel Slots'; btn.id = 'dp-slots-btn';
     btn.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:9999;padding:8px 12px;border-radius:999px;border:0;background:#7c3aed;color:#fff;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.25)';
     btn.addEventListener('click', openPanel); document.body.appendChild(btn);
-    refresh();
+    refresh().then(() => { if (window.__dpSlotPaired) { openPanel(); setTimeout(() => note(runnerUp && !lastErr ? '✅ Runner jud gaya. Ab channel ke aage "Slot banao" ya "Sab channels ke slot banao" dabao.' : 'Token save ho gaya, par runner se baat nahi hui: ' + lastErr), 900); } });
   });
   document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('[data-slotpanel]')) openPanel(); });
-  setInterval(() => { if (cfg().token) refresh(); }, 60000);
-  window.DPSlots = { ready, runStep, refresh, open: openPanel };
+  setInterval(() => { if (cfg().token && !qGet()) refresh(); }, 60000);
+  setInterval(() => { if (qGet()) qTick(); else { const box = document.querySelector('#dp-slots > div'); if (box && !box.contains(document.activeElement) && Object.values(slots).some((s) => s.loginOpen || (s.autoCheck && s.autoCheck.running))) render(box).then(() => { if (lastNote) note(lastNote); }).catch(() => {}); } }, 5000);
+  window.DPSlots = { ready, runStep, refresh, open: openPanel, autoCreate };
 })();
