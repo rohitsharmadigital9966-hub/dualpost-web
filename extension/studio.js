@@ -769,7 +769,9 @@ async function sdOpenChannel(tabId, channelId, hint) {
       if (o2.cfg && o2.cfg.key && !o2.bad && (!o2.cfg.ch || o2.cfg.ch === channelId)) { await sdAuSet(channelId, { au: fau, pageId: o2.cfg.del || found.pageId || '' }); return { ok: true, au: fau, cfg: o2.cfg }; }
       if (acct === null) acct = fau;
     }
-    if (acct !== null) return { ok: false, needs: 'channel', step: 'open channel', error: `Google account sahi hai, par Studio ${who} channel par nahi khula${found ? ' (switcher se pageid mila, switch fail)' : ' (switcher list mein ye channel nahi mila)'}. / The account opens Studio but not on ${who}.` };
+    // 1.9.2: last try = Studio's own "Switch account" button -> this channel's row (what the user does by hand); verified by channel ID after
+    try { const r = await sdSwitchInStudio(tabId, channelId, hint, true); if (r && r.ok) return r; } catch (_) {}
+    if (acct !== null) return { ok: false, needs: 'channel', step: 'open channel', error: `Google account sahi hai, par Studio ${who} channel par nahi khula${found ? ' (switcher se pageid mila, switch fail)' : ' (switcher list mein ye channel nahi mila)'}, Studio Switch account se bhi nahi mila. / The account opens Studio but not on ${who}.` };
     return { ok: false, needs: 'login', step: 'sign-in', error: `Is Chrome mein ${who} ka Google account login nahi hai ya permission nahi hai. "Login again" dabao. / ${who}: not signed in or no permission in this Chrome.` + (last ? ` [${String(last).slice(0, 80)}]` : '') };
   }
   // 1. Studio may already be on this channel (one try, on the remembered verified account if there is one; no authuser guessing)
@@ -810,8 +812,8 @@ const noPerm = () => /don.t have permission to view this page/i.test(document.bo
 // 1.8.1: in real Chrome Studio's "Switch account" opens a NEW TAB (youtube.com/channel_switcher?next=<studio url> -> grid at /account).
 // The Helper catches that tab (openerTabId / new channel_switcher|account tab), clicks the channel row there, closes it, and re-checks
 // Studio in its own tab. If Studio shows the list in place instead (older UI), the row is clicked in the same tab.
-async function sdSwitchInStudio(tabId, channelId, hint) {
-  if (!SD_SWITCH) return null;
+async function sdSwitchInStudio(tabId, channelId, hint, force) {
+  if (!SD_SWITCH && !force) return null;
   const href = await sdNav(tabId, `https://studio.youtube.com/channel/${channelId}`).catch(() => '');
   if (isLoginUrl(href)) return null;
   await sleep(1500);
