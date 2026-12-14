@@ -27,8 +27,8 @@ let sdQueued = 0;
 (async () => { try { const { sdWin: old } = await chrome.storage.session.get('sdWin'); if (old != null && old !== sdWin) { await chrome.windows.remove(old).catch(() => {}); chrome.storage.session.remove('sdWin'); } } catch (_) {} })();
 // 1.8.0: remembered identity per channel { au, pageId }, saved only after a VERIFIED switch. Bare numbers from 1.7.x were unverified
 // authuser guesses (the cause of "Oops, you don't have permission" on brand channels), so they are ignored.
-async function sdAuGet(ch) { try { const { sdAu } = await chrome.storage.local.get('sdAu'); const v = sdAu && Object.prototype.hasOwnProperty.call(sdAu, ch) ? sdAu[ch] : undefined; if (!v || typeof v !== 'object') return undefined; return { au: v.au === null || v.au === undefined ? 0 : Number(v.au), pageId: String(v.pageId || '') }; } catch (_) { return undefined; } }
-async function sdAuSet(ch, v) { try { const { sdAu } = await chrome.storage.local.get('sdAu'); await chrome.storage.local.set({ sdAu: { ...(sdAu || {}), [ch]: { au: v && v.au !== null && v.au !== undefined ? Number(v.au) : 0, pageId: String((v && v.pageId) || ''), at: Date.now() } } }); } catch (_) {} }
+async function sdAuGet(ch) { try { const { sdAu } = await chrome.storage.local.get('sdAu'); const v = sdAu && Object.prototype.hasOwnProperty.call(sdAu, ch) ? sdAu[ch] : undefined; if (!v || typeof v !== 'object') return undefined; return { au: v.au === null || v.au === undefined ? 0 : (/@/.test(String(v.au)) ? String(v.au) : Number(v.au)), pageId: String(v.pageId || '') }; } catch (_) { return undefined; } }
+async function sdAuSet(ch, v) { try { const { sdAu } = await chrome.storage.local.get('sdAu'); await chrome.storage.local.set({ sdAu: { ...(sdAu || {}), [ch]: { au: v && v.au !== null && v.au !== undefined ? (/@/.test(String(v.au)) ? String(v.au) : Number(v.au)) : 0, pageId: String((v && v.pageId) || ''), at: Date.now() } } }); } catch (_) {} }
 let sdCtx = null; // last opened channel { channelId, au, cfg, at } so back-to-back steps skip re-opening it
 let sdPrevWin = null;
 async function sdFocus() { if (sdWin != null) { const w = await chrome.windows.get(sdWin).catch(() => null); if (w && w.state === 'minimized') await chrome.windows.update(sdWin, { state: 'normal', focused: false }).catch(() => {}); } if (sdTab != null) await sdEmuFocus(sdTab).catch(() => {}); }
@@ -79,6 +79,8 @@ async function sdRun(tabId, func, args) {
 let sdUserStop = 0;
 // 1.8.8: account switching OFF (user 2026-12-14 21:35: 'pahle jaisa kar do'). Switch code kept; set true to turn it back on.
 var SD_SWITCH = false;
+// 1.8.9: authuser may be the Google account email (stable, unlike the login-order number)
+const sdAuP = (au) => (au === null || au === undefined || au === '' ? '' : encodeURIComponent(String(au)));
 const SD_STOP_MSG = 'Aapne Helper window band kiya, isliye ye step rok diya gaya. Dobara chalane ke liye Retry dabao. / You closed the Helper window, so this step was stopped. Click Retry to run it again.';
 chrome.windows.onRemoved.addListener((id) => { if (id === sdWin) { sdWin = null; sdTab = null; sdCtx = null; sdUserStop = Date.now(); sdDetach(); } });
 async function sdNav(tabId, url) { const w = waitLoaded(tabId, 45000); await chrome.tabs.update(tabId, { url }); await w; await sleep(600); return (await chrome.tabs.get(tabId)).url; }
@@ -116,7 +118,7 @@ async function studioRun1(op, channelId, videoId, config, tabId) {
   let ctx = sdCtx && sdCtx.channelId === channelId && Date.now() - sdCtx.at < 10 * 60 * 1000 && op !== 'studio-check' ? sdCtx : null;
   if (!ctx) { ctx = await sdOpenChannel(tabId, channelId, config); if (!ctx.ok) { sdCtx = null; return ctx; } sdCtx = { ...ctx, channelId, at: Date.now() }; }
   if (op === 'studio-check') return { ok: true, del: ctx.cfg.del || '', authuser: ctx.au };
-  const url = `https://studio.youtube.com/video/${videoId}/edit` + (ctx.au == null ? '' : `?authuser=${ctx.au}`);
+  const url = `https://studio.youtube.com/video/${videoId}/edit` + (ctx.au == null ? '' : `?authuser=${sdAuP(ctx.au)}`);
   // 1.6.0: "Teach once" recipe. Replays the exact Studio requests the user's own Save made (Rights + Monetization) for this video,
   // the same way Studio itself sends them. Falls back to clicking through the UI when there is no recipe or the replay is refused.
   let recipeErr = '';
@@ -724,11 +726,13 @@ async function sdStudioAfterSwitch(tabId, channelId, au) {
 async function sdOpenChannel(tabId, channelId, hint) {
   if (!SD_SWITCH) { // 1.7.6 behaviour: try Studio on the remembered account, then authuser 0-4; no switching
     let last = ''; const k = await sdAuGet(channelId); const kn = k ? k.au : undefined;
-    const order = kn === undefined ? [null, 0, 1, 2, 3, 4] : [kn, ...[null, 0, 1, 2, 3, 4].filter((x) => x !== kn)];
+    const em = String((hint && hint.email) || '').trim().toLowerCase();
+    // 1.8.9: the channel's own Google email first (authuser=<email> does not change with Chrome's login order); numbers only without an email
+    const order = em ? [em] : (kn === undefined ? [null, 0, 1, 2, 3, 4] : [kn, ...[null, 0, 1, 2, 3, 4].filter((x) => x !== kn)]);
     for (const au of order) {
-      const href = await sdNav(tabId, `https://studio.youtube.com/channel/${channelId}` + (au == null ? '' : `?authuser=${au}`)).catch(() => '');
+      const href = await sdNav(tabId, `https://studio.youtube.com/channel/${channelId}` + (au == null ? '' : `?authuser=${sdAuP(au)}`)).catch(() => '');
       last = href;
-      if (isLoginUrl(href)) { if (au == null) return { ok: false, error: 'Chrome is not signed in to YouTube. Sign in to YouTube in this Chrome, then retry.', step: 'sign-in' }; continue; }
+      if (isLoginUrl(href)) { if (au == null || em) return { ok: false, error: 'Chrome is not signed in to YouTube. Sign in to YouTube in this Chrome, then retry.', step: 'sign-in' }; continue; }
       let cfg = null;
       for (let j = 0; j < 20 && !(cfg && cfg.key); j++) { cfg = await main(tabId, pageCfg).catch(() => null); if (!(cfg && cfg.key)) await sleep(400); }
       if (!cfg || !cfg.key) continue;
@@ -845,9 +849,9 @@ async function cmCreate(mode) {
 async function sdCommunity(tabId, channelId, config) {
   const sw = await sdSwitchTo(tabId, channelId, config, `https://www.youtube.com/channel/${channelId}/posts`);
   if (!sw.ok) return sw;
-  if (!SD_SWITCH) { await sdNav(tabId, `https://www.youtube.com/signin?action_handle_signin=true&authuser=${sw.au || 0}${sw.pageId ? '&pageid=' + encodeURIComponent(sw.pageId) : ''}&next=${encodeURIComponent('/channel/' + channelId + '/posts')}`).catch(() => ''); await sleep(1200); }
-  const postsUrl = `https://www.youtube.com/channel/${channelId}/posts` + (sw.au ? `?authuser=${sw.au}` : '');
-  const createUrl = `https://www.youtube.com/channel/${channelId}/posts?show_create_dialog=1` + (sw.au ? `&authuser=${sw.au}` : '');
+  if (!SD_SWITCH) { await sdNav(tabId, `https://www.youtube.com/signin?action_handle_signin=true&authuser=${sdAuP(sw.au || 0)}${sw.pageId ? '&pageid=' + encodeURIComponent(sw.pageId) : ''}&next=${encodeURIComponent('/channel/' + channelId + '/posts')}`).catch(() => ''); await sleep(1200); }
+  const postsUrl = `https://www.youtube.com/channel/${channelId}/posts` + (sw.au ? `?authuser=${sdAuP(sw.au)}` : '');
+  const createUrl = `https://www.youtube.com/channel/${channelId}/posts?show_create_dialog=1` + (sw.au ? `&authuser=${sdAuP(sw.au)}` : '');
   const href = await sdNav(tabId, createUrl).catch(() => '');
   if (isLoginUrl(href)) return { ok: false, error: 'youtube.com asked for a sign-in in this Chrome.', step: 'sign-in' };
   await sleep(1500);
@@ -938,7 +942,7 @@ async function sdBanner(tabId, channelId, config) {
   if (!/^data:image\/(jpeg|png);base64,/.test(img)) return { ok: false, step: 'input', error: 'Banner image missing (JPG/PNG).' };
   const sw = await sdSwitchTo(tabId, channelId, config, `https://studio.youtube.com/channel/${channelId}/editing/images`);
   if (!sw.ok) return { ...sw, error: String(sw.error || '').replace('Kuch bhi post/save nahi kiya gaya. / Nothing was posted or changed.', 'Banner nahi badla. / Banner not changed.') };
-  const url = `https://studio.youtube.com/channel/${channelId}/editing/images` + (sw.au ? `?authuser=${sw.au}` : '');
+  const url = `https://studio.youtube.com/channel/${channelId}/editing/images` + (sw.au ? `?authuser=${sdAuP(sw.au)}` : '');
   const open = async () => {
     const href = await sdNav(tabId, url).catch(() => '');
     if (isLoginUrl(href)) return { login: true };
@@ -1083,7 +1087,7 @@ chrome.runtime.onConnectExternal.addListener((port) => {
         let ctx = await sdOpenChannel(tabId, meta.channelId);
         if (!ctx.ok) return fail(ctx.error);
         sdCtx = { ...ctx, channelId: meta.channelId, at: Date.now() };
-        const href = await sdNav(tabId, `https://studio.youtube.com/channel/${meta.channelId}/videos/upload?d=ud` + (ctx.au == null ? '' : `&authuser=${ctx.au}`));
+        const href = await sdNav(tabId, `https://studio.youtube.com/channel/${meta.channelId}/videos/upload?d=ud` + (ctx.au == null ? '' : `&authuser=${sdAuP(ctx.au)}`));
         if (isLoginUrl(href)) return fail('YouTube Studio asked for a sign-in in this Chrome.');
         await sleep(2500);
         await chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: sdRecv });
@@ -1134,7 +1138,7 @@ async function learnRun(msg) {
   lrn = { win: w.id, tab, channelId, videoId, title: String(msg.title || ''), reqs: [] };
   await chrome.debugger.attach({ tabId: tab }, '1.3');
   await chrome.debugger.sendCommand({ tabId: tab }, 'Network.enable', { maxPostDataSize: 1048576 });
-  await chrome.tabs.update(tab, { url: `https://studio.youtube.com/video/${videoId}/edit` + (au == null ? '' : `?authuser=${au}`) });
+  await chrome.tabs.update(tab, { url: `https://studio.youtube.com/video/${videoId}/edit` + (au == null ? '' : `?authuser=${sdAuP(au)}`) });
   return { started: true };
 }
 if (chrome.debugger) chrome.debugger.onEvent.addListener((src, method, p) => {
