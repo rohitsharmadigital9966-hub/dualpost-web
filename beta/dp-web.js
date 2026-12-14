@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '2.0.13-beta';
+  const VERSION = '2.0.14-beta';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'https://www.googleapis.com/auth/yt-analytics.readonly', 'https://www.googleapis.com/auth/yt-analytics-monetary.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -1362,7 +1362,9 @@
     s.attempts += 1; s.lastTry = nowIso();
     if (s.type === 'rights' && !rightsConfig(job, s.config).artists.length) { Object.assign(s, { status: 'failed', error: 'Artists are required by Rights management. Add them in Settings > Studio setup (default artists) or with © Rights on the video, then Retry Studio setup.' }); return; }
     let r;
-    try { r = await extSend(stepMessage(job, s), 240000); }
+    // 2.0.14-beta: Channel Slots: a channel with a READY slot runs in its own Chrome profile through the local Slot Runner (no switching)
+    const viaSlot = s.type !== 'community' && window.DPSlots && window.DPSlots.ready(job.yt.channelId);
+    try { r = viaSlot ? await window.DPSlots.runStep(stepMessage(job, s)) : await extSend(stepMessage(job, s), 240000); }
     catch (e) { r = { ok: false, error: e.message }; }
     // 2.0.9: the user closed the Helper window = stop this step and every other waiting Studio step (no new window opens); Retry restarts
     if (r && r.stopped) { // 2.0.13: Helper window closed = paused (not failed); Run all pending / Retry resumes

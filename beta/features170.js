@@ -875,6 +875,7 @@
     const setupFailed = list.some((s) => SETUP_TYPES.includes(s.type) && ['failed', 'paused', 'needs_login', 'needs_channel'].includes(s.status));
     // 2.0.13: Login again (opens Studio for this channel on its Google email in a new tab) + Run all pending
     if (list.some((s) => s.status === 'needs_login' || s.status === 'needs_channel') && j.yt && j.yt.channelId) { const ac = ((A.S && A.S.accounts && A.S.accounts.youtube) || []).find((a) => a.id === j.yt.channelId) || {}; chips.push(`<a class="x-btn x-btn--sm" target="_blank" rel="noopener" href="https://studio.youtube.com/channel/${esc(j.yt.channelId)}${ac.email ? '?authuser=' + encodeURIComponent(ac.email) : ''}">🔑 Login again</a>`); }
+    if (window.DPSlots && list.some((s) => s.status === 'needs_login')) chips.push('<button class="x-btn x-btn--sm" data-slotpanel="1">🧩 Is slot mein dobara login karo</button>'); // 2.0.14-beta
     if (list.some((s) => ['paused', 'needs_login', 'needs_channel'].includes(s.status))) chips.push('<button class="x-btn x-btn--sm" data-x7runall="1">▶ Run all pending</button>');
     if (setupFailed) chips.push(`<button class="x-btn x-btn--sm x-btn--grad" data-x7retry="${esc(j.id)}" data-step="">↻ Retry Studio setup</button>`);
     if (!fixMode && j.yt && j.yt.videoId && !list.some((s) => SETUP_TYPES.includes(s.type))) chips.push(`<button class="x-btn x-btn--sm" data-x7setup="${esc(j.id)}" title="Save Rights management, Monetization On, Ad suitability in Studio">⚙ Studio setup</button>`);

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "studioChannelUrl": "https://studio.youtube.com/channel/{channelId}",
+  "videoEditUrl": "https://studio.youtube.com/video/{videoId}/edit",
+  "loginUrlPattern": "^https://accounts\\.google\\.com/",
+  "noPermissionText": "don.t have permission to view this page",
+  "channelIdFromPage": "ytcfg CHANNEL_ID",
+  "note": "Runner gates (verify, login, no-permission) read from here. Step selectors (Rights, Monetization, End screen, Cards) still live inside studioUi; moving them here is the next separate step."
+}
