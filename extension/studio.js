@@ -81,7 +81,7 @@ let sdUserStop = 0;
 var SD_SWITCH = false;
 // 1.8.9: authuser may be the Google account email (stable, unlike the login-order number)
 const sdAuP = (au) => (au === null || au === undefined || au === '' ? '' : encodeURIComponent(String(au)));
-const SD_STOP_MSG = 'Aapne Helper window band kiya, isliye ye step rok diya gaya. Dobara chalane ke liye Retry dabao. / You closed the Helper window, so this step was stopped. Click Retry to run it again.';
+const SD_STOP_MSG = 'Helper window band hua, isliye Studio steps paused hain (failed nahi). "Run all pending" ya Retry dabao, wahin se chalenge. / Helper window was closed: Studio steps are paused, not failed. Run all pending to resume.';
 chrome.windows.onRemoved.addListener((id) => { if (id === sdWin) { sdWin = null; sdTab = null; sdCtx = null; sdUserStop = Date.now(); sdDetach(); } });
 async function sdNav(tabId, url) { const w = waitLoaded(tabId, 45000); await chrome.tabs.update(tabId, { url }); await w; await sleep(600); return (await chrome.tabs.get(tabId)).url; }
 const isLoginUrl = (u) => /^https:\/\/accounts\.google\.com\//.test(u || '');
@@ -724,25 +724,34 @@ async function sdStudioAfterSwitch(tabId, channelId, au) {
   return { ...(last || { ok: false }), tries };
 }
 async function sdOpenChannel(tabId, channelId, hint) {
-  if (!SD_SWITCH) { // 1.7.6 behaviour: try Studio on the remembered account, then authuser 0-4; no switching
-    let last = ''; const k = await sdAuGet(channelId); const kn = k ? k.au : undefined;
-    const em = String((hint && hint.email) || '').trim().toLowerCase();
-    // 1.8.9: the channel's own Google email first (authuser=<email> does not change with Chrome's login order); numbers only without an email
-    const order = em ? [em] : (kn === undefined ? [null, 0, 1, 2, 3, 4] : [kn, ...[null, 0, 1, 2, 3, 4].filter((x) => x !== kn)]);
+  if (!SD_SWITCH) { // 1.9.0: email -> saved au -> null,0-4; verify Studio's channel == channelId; mismatch -> pageid switch on that account
+    const k = await sdAuGet(channelId); const em = String((hint && hint.email) || '').trim().toLowerCase();
+    const who = `"${(hint && hint.chName) || channelId}"${em ? ' (' + em + ')' : ''}`;
+    const order = []; for (const x of [em || undefined, k ? k.au : undefined, null, 0, 1, 2, 3, 4]) if (x !== undefined && !order.some((y) => y === x)) order.push(x);
+    const studio = `https://studio.youtube.com/channel/${channelId}`;
+    const look = async (url) => {
+      const href = await sdNav(tabId, url).catch(() => '');
+      if (isLoginUrl(href)) return { login: true, href };
+      let cfg = null; for (let j = 0; j < 20 && !(cfg && cfg.key); j++) { cfg = await main(tabId, pageCfg).catch(() => null); if (!(cfg && cfg.key)) await sleep(400); }
+      const bad = await main(tabId, noPerm).catch(() => false);
+      return { cfg, bad, href };
+    };
+    let acct = null; let last = '';
     for (const au of order) {
-      const href = await sdNav(tabId, `https://studio.youtube.com/channel/${channelId}` + (au == null ? '' : `?authuser=${sdAuP(au)}`)).catch(() => '');
-      last = href;
-      if (isLoginUrl(href)) { if (au == null || em) return { ok: false, error: 'Chrome is not signed in to YouTube. Sign in to YouTube in this Chrome, then retry.', step: 'sign-in' }; continue; }
-      let cfg = null;
-      for (let j = 0; j < 20 && !(cfg && cfg.key); j++) { cfg = await main(tabId, pageCfg).catch(() => null); if (!(cfg && cfg.key)) await sleep(400); }
-      if (!cfg || !cfg.key) continue;
-      if (cfg.ch && cfg.ch !== channelId) continue;
-      await sdAuSet(channelId, { au, pageId: cfg.del || '' });
-      return { ok: true, au, cfg };
+      const o = await look(studio + (au == null ? '' : `?authuser=${sdAuP(au)}`)); last = o.href || last;
+      if (o.login || !o.cfg || !o.cfg.key) continue;
+      if (!o.bad && (!o.cfg.ch || o.cfg.ch === channelId)) { await sdAuSet(channelId, { au, pageId: o.cfg.del || (k && k.pageId) || '' }); return { ok: true, au, cfg: o.cfg }; }
+      if (acct === null) acct = au; // this Google account opens Studio, but on another channel / no permission
     }
-    return { ok: false, error: 'This channel could not be opened in YouTube Studio in this Chrome. Sign in with the Google account that owns or manages it.' + (last ? ` [${String(last).slice(0, 80)}]` : ''), step: 'open channel' };
+    if (acct !== null && k && k.pageId) { // switch that account to this brand channel by its page id, then Studio again
+      await sdNav(tabId, `https://www.youtube.com/signin?action_handle_signin=true&authuser=${sdAuP(acct) || 0}&pageid=${encodeURIComponent(k.pageId)}&skip_identity_prompt=true&next=${encodeURIComponent(studio)}`).catch(() => '');
+      await sleep(1500);
+      const o = await look(studio + (acct == null ? '' : `?authuser=${sdAuP(acct)}`));
+      if (o.cfg && o.cfg.key && !o.bad && (!o.cfg.ch || o.cfg.ch === channelId)) { await sdAuSet(channelId, { au: acct, pageId: o.cfg.del || k.pageId }); return { ok: true, au: acct, cfg: o.cfg }; }
+    }
+    if (acct !== null) return { ok: false, needs: 'channel', step: 'open channel', error: `Google account sahi hai, par Studio ${who} channel par nahi khula${k && k.pageId ? ' (pageid switch bhi fail)' : ' (pageid abhi save nahi hai)'}. / The account opens Studio but not on ${who}.` };
+    return { ok: false, needs: 'login', step: 'sign-in', error: `Is Chrome mein ${who} ka Google account login nahi hai ya permission nahi hai. "Login again" dabao. / ${who}: not signed in or no permission in this Chrome.` + (last ? ` [${String(last).slice(0, 80)}]` : '') };
   }
-  const known = await sdAuGet(channelId);
   // 1. Studio may already be on this channel (one try, on the remembered verified account if there is one; no authuser guessing)
   let s = await sdStudioCheck(tabId, channelId, known ? known.au : null);
   if (s.login) return { ok: false, error: 'Is Chrome me YouTube signed in nahi hai. / Chrome is not signed in to YouTube. Sign in to YouTube in this Chrome, then retry.', step: 'sign-in' };

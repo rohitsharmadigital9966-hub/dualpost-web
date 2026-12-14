@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '2.0.12-beta';
+  const VERSION = '2.0.13-beta';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'https://www.googleapis.com/auth/yt-analytics.readonly', 'https://www.googleapis.com/auth/yt-analytics-monetary.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -296,7 +296,7 @@
     return { ...ch, existed };
   }
   function accountsList() {
-    return { youtube: store.accounts.map((a) => ({ id: a.id, title: a.title, avatar: a.avatar, connectedAt: a.connectedAt })), facebook: { user: null, pages: [] } };
+    return { youtube: store.accounts.map((a) => ({ id: a.id, title: a.title, avatar: a.avatar, connectedAt: a.connectedAt, email: a.email || "" })), facebook: { user: null, pages: [] } };
   }
   function findAcc(chId) {
     const a = store.accounts.find((x) => x.id === chId) || (!chId && store.accounts[0]);
@@ -1285,30 +1285,36 @@
       if (s.status !== 'pending' || (s.nextAt && new Date(s.nextAt).getTime() > now)) continue;
       // 1.7.2: Monetization only after Rights management is really saved (Studio keeps Ads off while Rights is unsaved)
       const rights = s.type === 'monetize' && j.studio.find((x) => x.type === 'rights');
-      if (rights && rights.status === 'pending') continue;
+      if (rights && ['pending', 'paused', 'needs_login', 'needs_channel'].includes(rights.status)) continue;
       if (rights && rights.status === 'failed') { Object.assign(s, { status: 'failed', error: 'Waiting on Rights management, which failed. Fix Rights, then Retry Studio setup.' }); continue; }
       out.push([j, s]);
     }
     return out;
   }
-  let studioStopped = false;
+  let studioStopped = false; let studioLastCh = '';
   async function studioTick() {
     if (studioBusy) return studioKick();
     const todo = studioPending();
     const any = [...store.jobs, ...fixes.list].some((j) => Array.isArray(j.studio) && j.studio.some((s) => s.status === 'pending'));
     if (!todo.length) { if (any) studioKick(); return; }
+    // 2.0.13: one channel at a time: all pending steps of a channel together (stable order), then the next channel
+    const chOrder = []; for (const [j] of todo) if (!chOrder.includes(j.yt.channelId)) chOrder.push(j.yt.channelId);
+    todo.sort((a, b) => chOrder.indexOf(a[0].yt.channelId) - chOrder.indexOf(b[0].yt.channelId));
     studioBusy = true; studioStopped = false;
     try {
       let st = null;
       try { const v = await extSend({ op: 'hello' }, 4000); st = { ok: true, version: (v && v.version) || '' }; } catch (e) { st = { ok: false, error: e.message }; }
       for (const [job, s] of todo) {
         if (!st.ok || verLt(st.version, STUDIO_EXT_MIN)) {
-          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.8.9 in this Chrome (Copyright > Chrome extension setup).';
+          s.error = st.ok ? MSG_EXT_OLD : 'Waiting for the DualPost Studio Helper extension 1.9.0 in this Chrome (Copyright > Chrome extension setup).';
           s.nextAt = new Date(Date.now() + 5 * 60 * 1000).toISOString(); s.attempts += 1;
           if (s.attempts > 288) { s.status = 'failed'; }
           continue;
         }
         if (studioStopped) break;
+        if (s.status !== 'pending') continue; // set needs_login / needs_channel by an earlier step of this channel
+        if (studioLastCh && studioLastCh !== job.yt.channelId) { await new Promise((z) => setTimeout(z, 20000 + Math.floor(Math.random() * 40000))); if (studioStopped) break; }
+        studioLastCh = job.yt.channelId;
         await studioRunStep(job, s);
         studioSaved(job);
       }
@@ -1359,9 +1365,16 @@
     try { r = await extSend(stepMessage(job, s), 240000); }
     catch (e) { r = { ok: false, error: e.message }; }
     // 2.0.9: the user closed the Helper window = stop this step and every other waiting Studio step (no new window opens); Retry restarts
-    if (r && r.stopped) {
-      for (const j of [...store.jobs, ...fixes.list]) for (const x of j.studio || []) if (x === s || x.status === 'pending') Object.assign(x, { status: 'failed', error: String(r.error || 'Stopped').slice(0, 400) });
-      studioStopped = true; return;
+    if (r && r.stopped) { // 2.0.13: Helper window closed = paused (not failed); Run all pending / Retry resumes
+      for (const j of [...store.jobs, ...fixes.list]) for (const x of j.studio || []) if (x === s || x.status === 'pending') Object.assign(x, { status: 'paused', error: String(r.error || 'Paused').slice(0, 400) });
+      studioStopped = true; studioLastCh = ''; return;
+    }
+    if (r && (r.needs === 'login' || r.needs === 'channel')) { // 2.0.13: account / channel problem: every waiting step of this channel gets the same status
+      const acc = store.accounts.find((a) => a.id === job.yt.channelId) || {};
+      const st = r.needs === 'login' ? 'needs_login' : 'needs_channel';
+      const e = `${acc.title || job.yt.channelId}${acc.email ? ' (' + acc.email + ')' : ''}: ${String(r.error || '').slice(0, 350)}`;
+      for (const j of [...store.jobs, ...fixes.list]) if (j.yt && j.yt.channelId === job.yt.channelId) for (const x of j.studio || []) if (x === s || x.status === 'pending') Object.assign(x, { status: st, error: e });
+      return;
     }
     if (r && r.ok) {
       Object.assign(s, { status: 'done', error: null, doneAt: nowIso(), note: r.note || null, result: r.result || null });
@@ -1389,9 +1402,16 @@
     for (const n of steps || []) if (STUDIO_LABEL[n.type]) j.studio.push(newStep(n));
     studioArm(j); emit('job:update', j); return j;
   }
+  const STUDIO_RESUME = ['failed', 'paused', 'needs_login', 'needs_channel'];
+  // 2.0.13: "Run all pending": every paused / needs_login / needs_channel step of every video back to pending (done steps are kept, so it resumes where it stopped)
+  function studioRunAll() {
+    let n = 0;
+    for (const j of [...store.jobs, ...fixes.list]) { let ch = false; for (const s of j.studio || []) if (['paused', 'needs_login', 'needs_channel'].includes(s.status)) { Object.assign(s, { status: 'pending', error: null, attempts: 0, nextAt: new Date().toISOString() }); n += 1; ch = true; } if (ch) studioSaved(j); }
+    studioLastCh = ''; studioKick(500); return { resumed: n };
+  }
   function studioRetry(jobId, stepId) {
     const j = findStudioOwner(jobId); if (!j) throw AppError('Upload not found.');
-    for (const s of j.studio || []) if ((!stepId || s.id === stepId) && s.status === 'failed') Object.assign(s, { status: 'pending', error: null, attempts: 0, nextAt: new Date().toISOString() });
+    for (const s of j.studio || []) if ((!stepId || s.id === stepId) && STUDIO_RESUME.includes(s.status)) Object.assign(s, { status: 'pending', error: null, attempts: 0, nextAt: new Date().toISOString() });
     studioSaved(j); studioKick(500); return j;
   }
   // "Fix Ads off for existing videos": one entry per video, Studio setup steps run by the same queue (no wait: already processed)
@@ -1524,6 +1544,7 @@
     'artists:remove': (k) => artistRemove(k),
     'studio:add': (jobId, steps) => studioAdd(jobId, steps),
     'studio:retry': (jobId, stepId) => studioRetry(jobId, stepId),
+    'studio:runAll': () => studioRunAll(),
     'studio:remove': (jobId, stepId) => studioRemove(jobId, stepId),
     'ext:status': () => extStatus(),
     'studio:learn': (o) => extSend({ op: 'studio-learn', type: 'studio-learn', channelId: o.channelId, videoId: o.videoId, title: o.title || ((store.jobs.find((x) => x.yt && x.yt.videoId === o.videoId) || {}).title) || '' }, 30000),

@@ -77,7 +77,7 @@
   }
   function extWarnHtml(st) {
     if (!st || st.studio) return '';
-    return `<p class="x7-extwarn">⚠ ${st.ok ? `Update the Helper extension to ${esc(st.min)} (installed: ${esc(st.version)}).` : `End screens, cards and community posts need the DualPost Studio Helper extension 1.8.9 (latest) in this Chrome.`} <a href="dualpost-helper-extension.zip" download>Download</a> · Copyright > Chrome extension setup shows the steps.</p>`;
+    return `<p class="x7-extwarn">⚠ ${st.ok ? `Update the Helper extension to ${esc(st.min)} (installed: ${esc(st.version)}).` : `End screens, cards and community posts need the DualPost Studio Helper extension 1.9.0 (latest) in this Chrome.`} <a href="dualpost-helper-extension.zip" download>Download</a> · Copyright > Chrome extension setup shows the steps.</p>`;
   }
   const chName = (id) => { const c = A.S.accounts.youtube.find((x) => x.id === id); return c ? c.title : 'channel'; };
   async function playlistsFor(chId, fresh) {
@@ -330,7 +330,7 @@
       let done = false; const finish = (v) => { if (done) return; done = true; resolve(v); };
       const r = { ...newRights(), ...(x.rights || {}) }; r.artists = [...(r.artists || [])]; r.genres = [...(r.genres || [])];
       A.modal(`<div class="x7-pick x7-rights"><h3>Rights management</h3>
-        <p class="x-tiny" style="margin-bottom:10px">For channels linked to a CMS (Content ID). Not in the public YouTube API: the DualPost Studio Helper extension 1.8.9 fills Studio's Rights management for this video after the upload (YouTube signed in in this Chrome; keep this tab open).</p>
+        <p class="x-tiny" style="margin-bottom:10px">For channels linked to a CMS (Content ID). Not in the public YouTube API: the DualPost Studio Helper extension 1.9.0 fills Studio's Rights management for this video after the upload (YouTube signed in in this Chrome; keep this tab open).</p>
         <div data-ext></div>
         <div class="x7-grid">
           <div class="x-field"><label>Ownership</label><select data-own><option value="global">Global (all territories)</option><option value="territories">Specific territories</option></select><input type="text" data-terr placeholder="Territories, e.g. IN, NP" hidden/></div>
@@ -573,9 +573,9 @@
         <div class="x-field"><label>More playlists</label><div class="x7-row"><button class="x-btn x-btn--sm" type="button" data-x7="playlists">▶ Choose playlists</button></div></div>
         <div class="x-field"><label for="x7-up-lang">Video language</label><select id="x7-up-lang">${LANGS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
       </div>
-      <div class="x-field"><label>End screen &amp; cards</label><div class="x7-row"><button class="x-btn x-btn--sm" type="button" data-x7="studio">▦ Set up end screen &amp; cards</button><span class="x-hint">Applied in YouTube Studio after processing (Helper extension 1.8.9).</span></div></div>
+      <div class="x-field"><label>End screen &amp; cards</label><div class="x7-row"><button class="x-btn x-btn--sm" type="button" data-x7="studio">▦ Set up end screen &amp; cards</button><span class="x-hint">Applied in YouTube Studio after processing (Helper extension 1.9.0).</span></div></div>
       <label class="x-switch"><input type="checkbox" id="x7-up-setup"/><span class="x-track"></span>Studio setup after upload: save Rights management, Monetization On, Ad suitability</label>
-      <p class="x-hint x7-hint">Fixes "Ads off" on API uploads. Runs in YouTube Studio after processing (Helper extension 1.8.9). Default in Settings.</p>
+      <p class="x-hint x7-hint">Fixes "Ads off" on API uploads. Runs in YouTube Studio after processing (Helper extension 1.9.0). Default in Settings.</p>
       <label class="x-switch"><input type="checkbox" id="x7-up-comm"/><span class="x-track"></span>Create a community post when published</label>
       <textarea id="x7-up-commtext" placeholder="Post text (the video link is added automatically)" hidden style="margin-top:8px;min-height:70px"></textarea>
       <div class="x7-sumrow" id="x7-up-sum"></div>`;
@@ -866,13 +866,16 @@
   function stepChips(j, fixMode) {
     const list = Array.isArray(j.studio) ? j.studio : [];
     const chips = list.map((s) => {
-      const cls = s.status === 'done' ? 'ok' : s.status === 'failed' ? 'bad' : 'warn';
-      const lab = s.status === 'done' ? (s.type === 'monetize' ? 'On' : 'Done') : s.status === 'failed' ? 'Failed' : 'Pending';
+      const cls = s.status === 'done' ? 'ok' : (s.status === 'failed' || s.status === 'needs_login' || s.status === 'needs_channel') ? 'bad' : 'warn';
+      const lab = s.status === 'done' ? (s.type === 'monetize' ? 'On' : 'Done') : ({ failed: 'Failed', paused: 'Paused', needs_login: 'Login needed', needs_channel: 'Channel not opened' })[s.status] || 'Pending';
       const when = s.status === 'pending' && s.nextAt ? ` · next try ${A.fmtDate(s.nextAt)}` : '';
       const retry = s.status === 'failed' && !SETUP_TYPES.includes(s.type) ? `<button class="x-btn x-btn--sm" data-x7retry="${esc(j.id)}" data-step="${esc(s.id)}" title="${esc(s.error || '')}">Retry</button>` : '';
       return `<span class="x-chip x-chip--${cls}" title="${esc((s.error || '') + when)}"><i></i>${STEP_LABEL[s.type] || s.type}: ${lab}</span>${retry}${s.status !== 'done' && s.error ? `<span class="x-tiny x7-steperr">${esc((STEP_LABEL[s.type] || s.type) + ': ' + s.error.slice(0, 160))}</span>` : ''}`;
     });
-    const setupFailed = list.some((s) => SETUP_TYPES.includes(s.type) && s.status === 'failed');
+    const setupFailed = list.some((s) => SETUP_TYPES.includes(s.type) && ['failed', 'paused', 'needs_login', 'needs_channel'].includes(s.status));
+    // 2.0.13: Login again (opens Studio for this channel on its Google email in a new tab) + Run all pending
+    if (list.some((s) => s.status === 'needs_login' || s.status === 'needs_channel') && j.yt && j.yt.channelId) { const ac = ((A.S && A.S.accounts && A.S.accounts.youtube) || []).find((a) => a.id === j.yt.channelId) || {}; chips.push(`<a class="x-btn x-btn--sm" target="_blank" rel="noopener" href="https://studio.youtube.com/channel/${esc(j.yt.channelId)}${ac.email ? '?authuser=' + encodeURIComponent(ac.email) : ''}">🔑 Login again</a>`); }
+    if (list.some((s) => ['paused', 'needs_login', 'needs_channel'].includes(s.status))) chips.push('<button class="x-btn x-btn--sm" data-x7runall="1">▶ Run all pending</button>');
     if (setupFailed) chips.push(`<button class="x-btn x-btn--sm x-btn--grad" data-x7retry="${esc(j.id)}" data-step="">↻ Retry Studio setup</button>`);
     if (!fixMode && j.yt && j.yt.videoId && !list.some((s) => SETUP_TYPES.includes(s.type))) chips.push(`<button class="x-btn x-btn--sm" data-x7setup="${esc(j.id)}" title="Save Rights management, Monetization On, Ad suitability in Studio">⚙ Studio setup</button>`);
     return chips.length ? `<div class="x7-steps">${chips.join('')}</div>` : '';
@@ -883,10 +886,12 @@
     const list = Array.isArray(j.studio) ? j.studio : []; if (!list.length) return '';
     const done = list.filter((s) => s.status === 'done').length; const bad = list.filter((s) => s.status === 'failed').length;
     const head = bad ? `<span class="x-chip x-chip--bad"><i></i>Studio: ${bad} failed</span>` : done === list.length ? '<span class="x-chip x-chip--ok"><i></i>Studio: all done</span>' : `<span class="x-chip x-chip--warn"><i></i>Studio: ${list.length - done} pending</span>`;
-    const parts = list.map((s) => { const ic = s.status === 'done' ? '✓' : s.status === 'failed' ? '✕' : '⏳'; const cls = s.status === 'done' ? 'ok' : s.status === 'failed' ? 'bad' : 'warn'; const tip = s.error || (s.status === 'pending' && s.nextAt ? 'next try ' + A.fmtDate(s.nextAt) : ''); return `<span class="x7-mini x7-mini--${cls}" title="${esc(tip)}">${ic} ${STEP_LABEL[s.type] || s.type}</span>`; }).join('');
+    const parts = list.map((s) => { const ic = s.status === 'done' ? '✓' : s.status === 'failed' || s.status === 'needs_login' || s.status === 'needs_channel' ? '✕' : s.status === 'paused' ? '⏸' : '⏳'; const cls = s.status === 'done' ? 'ok' : s.status === 'failed' ? 'bad' : 'warn'; const tip = s.error || (s.status === 'pending' && s.nextAt ? 'next try ' + A.fmtDate(s.nextAt) : ''); return `<span class="x7-mini x7-mini--${cls}" title="${esc(tip)}">${ic} ${STEP_LABEL[s.type] || s.type}</span>`; }).join('');
     return `<div class="x7-ministeps">${head}${parts}</div>`;
   }
   document.addEventListener('click', async (e) => {
+    const ra = e.target.closest('[data-x7runall]');
+    if (ra) { try { const o = await dp().call('studio:runAll'); A.toast && A.toast(`Resumed ${o.resumed} Studio step(s)`, 'ok'); } catch (err) { A.toast && A.toast(err.message, 'error'); } return; }
     const r = e.target.closest('[data-x7retry]');
     if (r) {
       const id = r.dataset.x7retry;
@@ -914,7 +919,7 @@
     const yt = A.S.accounts.youtube; if (!yt.length) return A.toast('Connect a YouTube channel first.', 'error');
     const sc = setupCfg();
     A.modal(`<div class="x7-pick"><h3>Fix "Ads off" for existing videos</h3>
-      <p class="x-tiny" style="margin-bottom:10px">For videos already uploaded: saves Rights management (applies your upload policy), turns Monetization On and submits Ad suitability "None of the above" in YouTube Studio, through the Helper extension 1.8.9 in this Chrome.</p>
+      <p class="x-tiny" style="margin-bottom:10px">For videos already uploaded: saves Rights management (applies your upload policy), turns Monetization On and submits Ad suitability "None of the above" in YouTube Studio, through the Helper extension 1.9.0 in this Chrome.</p>
       <div data-ext></div>
       <div class="x-field"><label>Channel</label><select data-ch>${yt.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join('')}</select></div>
       <div class="x-field"><label>Videos</label><div class="x7-row"><button class="x-btn x-btn--sm" data-pick>+ Choose videos</button><span class="x-tiny" data-n>None chosen</span></div><div class="x7-sumrow" data-sel></div></div>
@@ -971,7 +976,7 @@
     const ch = box.querySelector('[data-l="ch"]'); const vid = box.querySelector('[data-l="vid"]'); const st = box.querySelector('[data-l="st"]');
     const fill = async () => {
       try { const v = await dp().call('studio:recentVideos', ch.value); vid.innerHTML = v.map((x) => `<option value="${esc(x.id)}">${esc(x.title)} (${esc(x.id)})</option>`).join('') || '<option value="">No uploads yet: paste a video ID</option>'; } catch (_) {}
-      try { const all = await dp().call('studio:learnGet'); const L = all && all[ch.value]; st.innerHTML = L ? `✓ Recipe saved for this channel (${L.steps.length} Studio request${L.steps.length === 1 ? '' : 's'}, taught on ${esc(L.title || L.videoId)}). New uploads use it automatically.` : 'No recipe for this channel yet.'; } catch (e) { st.textContent = 'Helper extension 1.8.9 needed: ' + (e.message || e); }
+      try { const all = await dp().call('studio:learnGet'); const L = all && all[ch.value]; st.innerHTML = L ? `✓ Recipe saved for this channel (${L.steps.length} Studio request${L.steps.length === 1 ? '' : 's'}, taught on ${esc(L.title || L.videoId)}). New uploads use it automatically.` : 'No recipe for this channel yet.'; } catch (e) { st.textContent = 'Helper extension 1.9.0 needed: ' + (e.message || e); }
     };
     ch.addEventListener('change', fill); fill();
     box.querySelector('[data-l="forget"]').onclick = async () => { try { await dp().call('studio:learnClear', ch.value); A.toast('Recipe removed', 'ok'); fill(); } catch (e) { A.showError(e); } };
@@ -1004,7 +1009,7 @@
     if (!el) { el = document.createElement('div'); el.className = 'x-card'; el.id = 'x7-set'; el.style.marginTop = '14px'; host.insertAdjacentElement('afterend', el); }
     const sc = setupCfg();
     el.innerHTML = `<h3 style="margin-bottom:4px">Studio setup after upload</h3>
-      <p class="x-tiny" style="margin-bottom:10px">Videos uploaded through the YouTube API start with "Ads off" and unsaved Rights management. With this on, the DualPost Studio Helper extension 1.8.9 opens YouTube Studio in your Chrome after processing and saves Rights management, turns Monetization On and submits Ad suitability ("None of the above"). You can switch it off per video.</p>
+      <p class="x-tiny" style="margin-bottom:10px">Videos uploaded through the YouTube API start with "Ads off" and unsaved Rights management. With this on, the DualPost Studio Helper extension 1.9.0 opens YouTube Studio in your Chrome after processing and saves Rights management, turns Monetization On and submits Ad suitability ("None of the above"). You can switch it off per video.</p>
       <div data-ext></div>
       <label class="x-switch"><input type="checkbox" data-k="enabled" ${sc.enabled !== false ? 'checked' : ''}/><span class="x-track"></span>Run Studio setup for every new upload (default)</label>
       <label class="x-switch x7-sw-sm"><input type="checkbox" data-k="viaStudio" ${sc.viaStudio === true ? 'checked' : ''}/><span class="x-track"></span><b>Upload through YouTube Studio</b> (experimental, off by default): Rights management, Monetization and Ad suitability are filled in Studio's upload dialog while the file uploads, like doing it by hand. Needs Helper 1.7.0; keep this tab open.</label>
