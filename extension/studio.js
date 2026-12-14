@@ -749,7 +749,27 @@ async function sdOpenChannel(tabId, channelId, hint) {
       const o = await look(studio + (acct == null ? '' : `?authuser=${sdAuP(acct)}`));
       if (o.cfg && o.cfg.key && !o.bad && (!o.cfg.ch || o.cfg.ch === channelId)) { await sdAuSet(channelId, { au: acct, pageId: o.cfg.del || k.pageId }); return { ok: true, au: acct, cfg: o.cfg }; }
     }
-    if (acct !== null) return { ok: false, needs: 'channel', step: 'open channel', error: `Google account sahi hai, par Studio ${who} channel par nahi khula${k && k.pageId ? ' (pageid switch bhi fail)' : ' (pageid abhi save nahi hai)'}. / The account opens Studio but not on ${who}.` };
+    // 1.9.1: brand channel with no saved pageid (fresh install / beta) -> read it from YouTube's account switcher data (no clicks), then signin switch
+    let found = null;
+    try {
+      const t = await sdTarget(channelId, hint);
+      const hrefA = await sdNav(tabId, 'https://www.youtube.com/account' + (acct == null ? '' : `?authuser=${sdAuP(acct)}`)).catch(() => '');
+      if (!isLoginUrl(hrefA)) {
+        const r = await main(tabId, swRows, [t, true]).catch(() => null);
+        if (r && r.best && r.best.by !== 'name' && (r.best.pageId || r.best.au !== null)) found = r.best;
+      }
+    } catch (_) {}
+    if (found && !(k && k.pageId && found.pageId === k.pageId && found.au === acct)) {
+      const fau = found.au !== null && found.au !== undefined ? found.au : (acct == null ? 0 : sdAuP(acct));
+      await sdNav(tabId, `https://www.youtube.com/signin?action_handle_signin=true&authuser=${encodeURIComponent(String(fau))}${found.pageId ? '&pageid=' + encodeURIComponent(found.pageId) : ''}&skip_identity_prompt=true&next=${encodeURIComponent(studio)}`).catch(() => '');
+      await sleep(1500);
+      const o = await look(studio + `?authuser=${encodeURIComponent(String(fau))}`);
+      if (o.cfg && o.cfg.key && !o.bad && (!o.cfg.ch || o.cfg.ch === channelId)) { await sdAuSet(channelId, { au: fau, pageId: o.cfg.del || found.pageId || '' }); return { ok: true, au: fau, cfg: o.cfg }; }
+      const o2 = await look(studio); // signin switched the session; Studio without authuser
+      if (o2.cfg && o2.cfg.key && !o2.bad && (!o2.cfg.ch || o2.cfg.ch === channelId)) { await sdAuSet(channelId, { au: fau, pageId: o2.cfg.del || found.pageId || '' }); return { ok: true, au: fau, cfg: o2.cfg }; }
+      if (acct === null) acct = fau;
+    }
+    if (acct !== null) return { ok: false, needs: 'channel', step: 'open channel', error: `Google account sahi hai, par Studio ${who} channel par nahi khula${found ? ' (switcher se pageid mila, switch fail)' : ' (switcher list mein ye channel nahi mila)'}. / The account opens Studio but not on ${who}.` };
     return { ok: false, needs: 'login', step: 'sign-in', error: `Is Chrome mein ${who} ka Google account login nahi hai ya permission nahi hai. "Login again" dabao. / ${who}: not signed in or no permission in this Chrome.` + (last ? ` [${String(last).slice(0, 80)}]` : '') };
   }
   // 1. Studio may already be on this channel (one try, on the remembered verified account if there is one; no authuser guessing)
