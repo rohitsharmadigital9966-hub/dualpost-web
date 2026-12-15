@@ -1,7 +1,7 @@
 // builds app.bin from slot-runner (runtime files only)
 const fs=require('fs'),path=require('path');
 const SRC='/workspace/work/slot-runner';
-const want=['runner.js','slots.js','browser.js','package.json','shared','node_modules/playwright-core'];
+const want=['web','runner.js','slots.js','browser.js','package.json','shared','node_modules/playwright-core'];
 const files=[];
 const walk=(rel)=>{const a=path.join(SRC,rel);const st=fs.statSync(a);if(st.isDirectory())for(const n of fs.readdirSync(a))walk(path.join(rel,n));else files.push(rel);};
 want.forEach(walk);

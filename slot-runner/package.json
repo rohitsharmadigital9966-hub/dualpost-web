@@ -1,6 +1,6 @@
 {
   "name": "dualpost-slot-runner",
-  "version": "0.3.0-beta",
+  "version": "0.4.0-beta",
   "description": "DualPost Channel Slots: one Chrome profile per YouTube channel, local runner for Studio steps",
   "main": "runner.js",
   "private": true,

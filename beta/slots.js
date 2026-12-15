@@ -1,3 +1,4 @@
+// 2.0.19-beta: PC app mode (served by DualPost Studio PC on localhost: same-origin runner, token from <meta>).
 // 2.0.18-beta: Chrome Local Network Access fix (targetAddressSpace + permission check + 'Runner se jodo' click), one-click Setup download, Ready count, 'Sab channels login karo'.
 // 2.0.17-beta: auto pairing (#dpslot=), auto slot on Connect, 'sab ke slot' queue, auto check when the login window closes.
 // 2.0.14-beta: Channel Slots (beta only). One Chrome profile per channel, driven by the local DualPost Slot Runner.
@@ -6,7 +7,9 @@
   'use strict';
   const PFX = /\/beta\//.test(location.pathname) ? 'dpwb.' : 'dpw.';
   const K = { url: PFX + 'slots.url', token: PFX + 'slots.token', on: PFX + 'slots.on' };
-  const cfg = () => ({ url: localStorage.getItem(K.url) || 'http://127.0.0.1:47321', token: localStorage.getItem(K.token) || '', on: localStorage.getItem(K.on) !== '0' });
+  const PC_TOKEN = (document.querySelector('meta[name="dp-slot-token"]') || {}).content || '';
+  const PC = !!PC_TOKEN;
+  const cfg = () => PC ? { url: location.origin, token: PC_TOKEN, on: localStorage.getItem(K.on) !== '0' } : ({ url: localStorage.getItem(K.url) || 'http://127.0.0.1:47321', token: localStorage.getItem(K.token) || '', on: localStorage.getItem(K.on) !== '0' });
   let slots = {}; let runnerUp = false; let lastErr = '';
   const QK = PFX + 'slots.queue';
   const qGet = () => { try { return JSON.parse(localStorage.getItem(QK) || 'null'); } catch (_) { return null; } };
@@ -17,7 +20,7 @@
   async function api(path, method, body, ms) {
     const c = cfg(); const ac = new AbortController(); const t = setTimeout(() => ac.abort(), ms || 15000);
     try {
-      const loop = /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(c.url);
+      const loop = c.url !== location.origin && /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(c.url);
       const r = await fetch(c.url + path, { ...(loop ? { targetAddressSpace: 'loopback' } : {}), method: method || 'GET', headers: { 'Content-Type': 'application/json', 'X-DP-Token': c.token }, body: body ? JSON.stringify(body) : undefined, signal: ac.signal });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || ('Runner error ' + r.status));
@@ -71,12 +74,12 @@
     let h = `<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:16px">🧩 Channel Slots (beta)</b><button data-x="close">✕</button></div>
       <p style="margin:6px 0;font-size:13px;opacity:.8">Har channel ka apna Chrome profile. Studio steps us channel ke slot mein chalenge, switch nahi hoga. Password tool kabhi save nahi karta.</p>
       <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:8px 0">
-        <input data-f="token" type="password" placeholder="Runner token" value="${esc(c.token)}" style="flex:1;min-width:160px">
+        <input data-f="token" type="${PC ? 'hidden' : 'password'}" placeholder="Runner token" value="${esc(c.token)}" style="flex:1;min-width:160px">
         <button data-x="save">Save</button>
         <label style="font-size:13px"><input type="checkbox" data-f="on" ${c.on ? 'checked' : ''}> Slots ON</label>
       </div>
       <div style="font-size:13px;margin-bottom:8px">Runner: ${runnerUp && !lastErr ? '<b style="color:#16a34a">Chal raha hai</b>' : `<b style="color:#dc2626">${esc(lastErr || 'Band')}</b>`}</div>
-      ${runnerUp && !lastErr ? '' : `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0"><button data-x="connect">🔌 Runner se jodo</button><a href="dualpost-slot-runner-setup-0.3.0-beta.zip" download style="padding:6px 10px;border-radius:8px;background:#7c3aed;color:#fff;text-decoration:none;font-size:13px">⬇ PC app Setup download (Windows)</a></div><div style="font-size:12px;opacity:.75">Setup: ZIP kholo → DualPost-Setup.exe double-click. Windows "protected your PC" dikhaye to "More info" → "Run anyway".</div>`}
+      ${runnerUp && !lastErr ? '' : PC ? '<div style="font-size:13px">DualPost PC app band ho gaya. Desktop par "DualPost Studio" icon dobara chalao.</div>' : `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0"><button data-x="connect">🔌 Runner se jodo</button><a href="dualpost-slot-runner-setup-0.3.0-beta.zip" download style="padding:6px 10px;border-radius:8px;background:#7c3aed;color:#fff;text-decoration:none;font-size:13px">⬇ PC app Setup download (Windows)</a></div><div style="font-size:12px;opacity:.75">Setup: ZIP kholo → DualPost-Setup.exe double-click. Windows "protected your PC" dikhaye to "More info" → "Run anyway".</div>`}
       ${acc.length ? `<div style="font-size:14px;margin:6px 0"><b>Ready: ${acc.filter((a) => slots[a.id] && slots[a.id].status === 'ready').length} / ${acc.length} channels</b></div>` : ''}
       <div style="font-size:13px;margin:6px 0;padding:8px;border-radius:8px;background:rgba(124,58,237,.12)">Tarika: Chrome window khulegi → usi Gmail se login → Studio mein wahi channel kholo → <b>window band kar do</b>. Check apne aap hoga, Ready ho jayega.</div>
       ${(() => { const q = qGet(); const left = acc.filter((a) => !slots[a.id] || slots[a.id].status !== 'ready').length; return q ? `<div style="margin:6px 0"><b>Sab ke slot: ${esc(q.cur ? (acc.find((a) => a.id === q.cur) || {}).title || q.cur : '')} chal raha hai</b> (${left} baaki) <button data-x="qstop">Ruko</button></div>` : (runnerUp && !lastErr && left ? `<div style="margin:6px 0"><button data-x="qstart">🔑 Sab channels login karo, ek-ek karke (${left} baaki)</button></div>` : ''); })()}`;

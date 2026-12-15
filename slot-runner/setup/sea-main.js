@@ -9,12 +9,13 @@ const cp = require('child_process');
 const { createRequire } = require('module');
 let sea = null; try { sea = require('node:sea'); } catch (_) {}
 
-const VERSION = '0.3.0-beta';
+const VERSION = '0.4.0-beta';
 const WIN = process.platform === 'win32';
 const HOME = process.env.DP_INSTALL_DIR || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share'), 'DualPost');
 const APP = path.join(HOME, 'app');
 const EXE = path.join(HOME, WIN ? 'DualPost.exe' : 'DualPost');
 const VBS = path.join(HOME, 'Start-DualPost.vbs');
+const VBS_BG = path.join(HOME, 'Start-DualPost-Background.vbs');
 const say = (t) => console.log(t);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
@@ -57,7 +58,7 @@ async function stopOld() {
 
 async function install() {
   say('==============================================');
-  say('  DualPost Slot Runner ' + VERSION + ' - Setup');
+  say('  DualPost Studio PC ' + VERSION + ' - Setup');
   say('==============================================');
   if (!chromeFound()) { say('\nGoogle Chrome nahi mila. Pehle Chrome install karo (google.com/chrome), phir ye Setup dobara chalao.'); return pause(1); }
   say('\n1/4 Purana DualPost band kar raha hoon (agar chal raha ho)...'); await stopOld();
@@ -70,20 +71,23 @@ async function install() {
     say('3/4 Desktop icon aur auto-start bana raha hoon...');
     // runs minimized so a stray click cannot freeze it (QuickEdit), and QuickEdit off for its console
     fs.writeFileSync(VBS, 'Set s = CreateObject("WScript.Shell")\r\ns.Run """' + EXE + '""", 7, False\r\n');
+    fs.writeFileSync(VBS_BG, 'Set s = CreateObject("WScript.Shell")\r\ns.Environment("PROCESS")("DP_BG") = "1"\r\ns.Run """' + EXE + '""", 7, False\r\n');
     try { cp.execFileSync('reg', ['add', 'HKCU\\Console\\' + EXE.replace(/\\/g, '_'), '/v', 'QuickEdit', '/t', 'REG_DWORD', '/d', '0', '/f'], { stdio: 'ignore' }); } catch (_) {}
     try {
       ps(`$w = New-Object -ComObject WScript.Shell;
-foreach ($p in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Startup'), (Join-Path ([Environment]::GetFolderPath('Programs')) ''))) {
-  $l = $w.CreateShortcut((Join-Path $p 'DualPost Slot Runner.lnk'));
-  $l.TargetPath = (Join-Path $env:WINDIR 'System32\\wscript.exe'); $l.Arguments = '"' + ${q(VBS)} + '"';
+foreach ($p in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('Programs'))) {
+  Remove-Item -ErrorAction SilentlyContinue (Join-Path $p 'DualPost Slot Runner.lnk');
+  $bg = ($p -eq [Environment]::GetFolderPath('Startup'));
+  $l = $w.CreateShortcut((Join-Path $p 'DualPost Studio.lnk'));
+  $l.TargetPath = (Join-Path $env:WINDIR 'System32\\wscript.exe'); $l.Arguments = '"' + $(if ($bg) { ${q(VBS_BG)} } else { ${q(VBS)} }) + '"';
   $l.WorkingDirectory = ${q(HOME)}; $l.IconLocation = ${q(EXE)} + ',0'; $l.Description = 'DualPost Channel Slots'; $l.Save() }`);
     } catch (e) { say('    (icon nahi bana: ' + String(e.message || e).split('\n')[0] + ')'); }
   }
   say('4/4 DualPost chalu kar raha hoon...');
   if (WIN) cp.spawn('wscript.exe', [VBS], { detached: true, stdio: 'ignore', env: { ...process.env, DP_OPEN_TOOL: '1' } }).unref();
   else cp.spawn(EXE, [], { detached: true, stdio: 'ignore', env: { ...process.env, DP_OPEN_TOOL: '1' } }).unref();
-  say('\nHo gaya! Chrome mein DualPost beta tool khulega aur apne aap jud jayega.');
-  say('Desktop par "DualPost Slot Runner" icon hai. PC on hote hi ye khud chalega.');
+  say('\nHo gaya! DualPost Studio apni window mein khul raha hai.');
+  say('Desktop par "DualPost Studio" icon hai. PC on hote hi slots ka kaam background mein chalu rahega.');
   say('Ye window 10 second mein band ho jayegi.');
   await sleep(10000); process.exit(0);
 }

@@ -6,11 +6,12 @@ const fs = require('fs');
 const path = require('path');
 const S = require('./slots');
 const B = require('./browser');
-const VERSION = '0.3.0-beta';
+const VERSION = '0.4.0-beta';
+// 0.4.0: DualPost Studio PC - the tool itself is served from ./web at http://localhost:PORT/ and opened as a Chrome app window
 const BETA_URL = 'https://rohitsharmadigital9966-hub.github.io/dualpost-web/beta/';
 const { exec } = require('child_process');
 const PORT = Number(process.env.DP_PORT || 47321);
-const ORIGINS = ['https://rohitsharmadigital9966-hub.github.io', 'http://localhost:8080', 'http://127.0.0.1:8080'];
+const ORIGINS = ['http://localhost:' + (process.env.DP_PORT || 47321), 'http://127.0.0.1:' + (process.env.DP_PORT || 47321), 'https://rohitsharmadigital9966-hub.github.io', 'http://localhost:8080', 'http://127.0.0.1:8080'];
 
 // pairing token: created once, the user pastes it into the tool (Settings > Channel Slots)
 const TOKEN_FILE = path.join(S.BASE, 'token.txt');
@@ -19,7 +20,14 @@ let TOKEN; try { TOKEN = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); } catch (_)
 // 0.2.0 auto pairing: until the tool has used the token once, open the beta tool with the token in the #hash (never sent to any server)
 const PAIRED_FILE = path.join(S.BASE, 'paired.txt');
 const isPaired = () => fs.existsSync(PAIRED_FILE);
+const WEB = path.join(__dirname, 'web');
+const HAS_WEB = fs.existsSync(path.join(WEB, 'index.html'));
+const APP_URL = 'http://localhost:' + PORT + '/';
 function openTool() {
+  if (HAS_WEB && !process.env.DP_NO_OPEN) {
+    try { const p = require('child_process').spawn(S.chromePath(), ['--app=' + APP_URL, '--window-size=1400,900'], { detached: true, stdio: 'ignore' }); p.on('error', () => {}); p.unref(); } catch (_) { exec(process.platform === 'win32' ? `start "" "${APP_URL}"` : `xdg-open "${APP_URL}"`, () => {}); }
+    return;
+  }
   const url = BETA_URL + '#dpslot=' + TOKEN;
   if (process.env.DP_NO_OPEN) return;
   // 0.3.0: open in the user's own Google Chrome (normal profile), not the Windows default browser
@@ -61,6 +69,22 @@ const server = http.createServer(async (req, res) => {
   }
   if (origin && !allow) return send(403, { error: 'origin not allowed' });
   const u = new URL(req.url, 'http://127.0.0.1');
+  // 0.4.0: serve the PC tool (only to localhost Host headers, blocks DNS-rebinding pages)
+  if (HAS_WEB && req.method === 'GET' && !/^\/(health|slots|settings)(\/|$)/.test(u.pathname)) {
+    const host = String(req.headers.host || '').toLowerCase();
+    if (host !== 'localhost:' + PORT && host !== '127.0.0.1:' + PORT) { res.writeHead(403); return res.end('forbidden'); }
+    let f = decodeURIComponent(u.pathname); if (f.endsWith('/')) f += 'index.html';
+    const full = path.normalize(path.join(WEB, f));
+    if (!full.startsWith(WEB + path.sep) && full !== WEB) { res.writeHead(403); return res.end(); }
+    fs.readFile(full, (err, data) => {
+      if (err) { res.writeHead(404); return res.end('not found'); }
+      const ext = path.extname(full).toLowerCase();
+      const type = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.zip': 'application/zip' }[ext] || 'application/octet-stream';
+      if (ext === '.html') data = Buffer.from(String(data).replace('</head>', `<meta name="dp-slot-token" content="${TOKEN}"><meta name="dp-pc" content="${VERSION}"></head>`));
+      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' }); res.end(data);
+    });
+    return;
+  }
   if (u.pathname === '/health') return send(200, { ok: true, app: 'dualpost-slot-runner', version: VERSION, paired: req.headers['x-dp-token'] === TOKEN });
   if (req.headers['x-dp-token'] !== TOKEN) return send(401, { error: 'Token galat hai. Runner window mein jo token dikh raha hai wo tool mein daalo.' });
   if (!isPaired()) { try { fs.writeFileSync(PAIRED_FILE, new Date().toISOString()); } catch (_) {} }
@@ -94,5 +118,6 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`Tool mein ye token daalo: ${TOKEN}`);
   console.log(`Slots folder: ${S.SLOT_DIR}`);
   console.log('Ye window khuli rakho. Band karne par slots ka kaam ruk jayega.');
-  if (!isPaired() || process.env.DP_OPEN_TOOL) { console.log('Beta tool apne aap khul raha hai, token wahan khud jud jayega:'); console.log(BETA_URL + '#dpslot=' + TOKEN); openTool(); }
+  if (HAS_WEB) { console.log('DualPost Studio PC: ' + APP_URL); if (!process.env.DP_BG) openTool(); }
+  else if (!isPaired() || process.env.DP_OPEN_TOOL) { console.log('Beta tool apne aap khul raha hai, token wahan khud jud jayega:'); console.log(BETA_URL + '#dpslot=' + TOKEN); openTool(); }
 });
