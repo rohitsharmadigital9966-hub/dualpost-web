@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '2.0.22-beta';
+  const VERSION = '2.0.23-beta';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'https://www.googleapis.com/auth/yt-analytics.readonly', 'https://www.googleapis.com/auth/yt-analytics-monetary.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -884,7 +884,18 @@
   }
   // 2.0.22-beta: during a claims refresh, a channel with a Ready PC slot runs these ops in its slot (runner switches + checks channel ID)
   let crSlot = null;
-  const slotOk = (id) => { try { return !!(window.DPSlots && window.DPSlots.ready(id)); } catch (_) { return false; } };
+  const slotSet = new Set();
+  const slotOk = (id) => slotSet.has(id);
+  // 2.0.23-beta: decide per channel BEFORE the work: slot (auto health check) or block. Helper only when slots are OFF / no runner on the online page.
+  async function slotPrep(ids, names) {
+    const blocks = [];
+    for (const id of ids) {
+      slotSet.delete(id);
+      let r = { ok: false }; try { r = window.DPSlots && window.DPSlots.ensure ? await window.DPSlots.ensure(id) : r; } catch (_) {}
+      if (r.ok) slotSet.add(id); else if (r.block) blocks.push(((names && names[id]) ? names[id] + ': ' : '') + r.block);
+    }
+    if (blocks.length) throw AppError(blocks.join(' | '), 'SLOT_BLOCK');
+  }
   const extCmd = (op, args = {}, ms = 40000) => (crSlot ? window.DPSlots.ext(crSlot, { op, ...args }, ms) : extSend({ op, ...args }, ms));
 
   async function readChannel(channel, onStep) {
@@ -959,6 +970,7 @@
     const all = accountsList().youtube;
     const targets = ids && ids.length ? all.filter((c) => ids.includes(c.id)) : all;
     if (!targets.length) throw AppError('No YouTube channel connected. Go to Accounts and click Connect YouTube.', 'NOT_CONNECTED');
+    await slotPrep(targets.map((c) => c.id));
     const allSlots = targets.every((c) => slotOk(c.id));
     const st = allSlots ? { ok: true } : await extCheck();
     if (!st.ok) { showExtCard(true); throw AppError(st.error || MSG_NO_EXT, 'NO_EXTENSION'); }
@@ -1358,6 +1370,7 @@
     if (!(opt && opt.studio)) return { source: 'none', rights: null, canStudio: true };
     // 2) read from YouTube Studio through the Helper extension
     const rr = { op: 'studio-rights-read', type: 'studio-rights-read', channelId: chId, videoId, config: {} };
+    try { await slotPrep([chId]); } catch (e) { return { source: 'none', rights: null, error: e.message }; }
     if (!slotOk(chId)) { const st = await extStatus(); if (!st.studio) return { source: 'none', rights: null, error: st.ok ? MSG_EXT_OLD : 'Helper extension not connected.' }; }
     let r; try { r = slotOk(chId) ? await window.DPSlots.runStep(rr) : await extSend(rr, 180000); } catch (e) { r = { ok: false, error: e.message }; }
     if (r && r.ok && r.rights) return { source: 'studio', rights: { ...r.rights, customIdAuto: !r.rights.customId || r.rights.customId === videoId } };
@@ -1373,7 +1386,8 @@
     if (s.type === 'rights' && !rightsConfig(job, s.config).artists.length) { Object.assign(s, { status: 'failed', error: 'Artists are required by Rights management. Add them in Settings > Studio setup (default artists) or with © Rights on the video, then Retry Studio setup.' }); return; }
     let r;
     // 2.0.14-beta: Channel Slots: a channel with a READY slot runs in its own Chrome profile through the local Slot Runner (no switching)
-    const viaSlot = window.DPSlots && window.DPSlots.ready(job.yt.channelId);
+    try { await slotPrep([job.yt.channelId]); } catch (e) { Object.assign(s, { status: 'paused', error: e.message.slice(0, 400) }); return; }
+    const viaSlot = slotOk(job.yt.channelId);
     try { r = viaSlot ? await window.DPSlots.runStep(stepMessage(job, s)) : await extSend(stepMessage(job, s), 240000); }
     catch (e) { r = { ok: false, error: e.message }; }
     // 2.0.9: the user closed the Helper window = stop this step and every other waiting Studio step (no new window opens); Retry restarts
@@ -1457,6 +1471,7 @@
     if (o.poll && o.poll.length && (poll.length < 2 || poll.length > 5)) throw AppError('A poll needs 2 to 5 options.', 'BAD_POLL');
     if (!text && !(o.images || []).length && !poll.length && !o.videoId) throw AppError('Write something or link a video to post.', 'EMPTY');
     if ((o.images || []).length && poll.length) throw AppError('A post can have images or a poll, not both.', 'BAD_POST');
+    await slotPrep(ids);
     if (!ids.every(slotOk)) { // 2.0.22-beta: channels with a Ready PC slot do not need the Helper
       const st = await extStatus();
       if (!st.ok) throw AppError('The DualPost Studio Helper extension is not connected. Install it (Copyright > Chrome extension setup), then try again.', 'NO_EXTENSION');
@@ -1486,6 +1501,7 @@
   async function bannerStudio(o) {
     const id = String((o && o.channelId) || ''); const acc = store.accounts.find((a) => a.id === id);
     if (!acc) throw AppError('Choose a YouTube channel.', 'NO_CHANNEL');
+    await slotPrep([id]);
     if (!slotOk(id)) {
       const st = await extStatus();
       if (!st.ok) throw AppError('The DualPost Studio Helper extension is not connected. Install it (Copyright > Chrome extension setup), then try again, or choose "YouTube API".', 'NO_EXTENSION');

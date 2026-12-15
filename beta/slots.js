@@ -49,6 +49,20 @@
   }
 
   // used by dp-web.js studioRunStep
+  // 2.0.23-beta: before Copyright / Community / Channel Art / Rights: refresh slot list, auto Health check a slot that is not Ready.
+  // Returns { ok } = run in the slot; { ok:false, block } = slots are ON but this channel can't run -> do NOT fall back to the Helper (it opens the wrong Gmail/channel)
+  async function ensure(id) {
+    if (!cfg().on) return { ok: false };
+    await refresh();
+    if (!runnerUp) return PC ? { ok: false, block: 'DualPost PC app band hai. Desktop icon se dobara chalao.' } : { ok: false };
+    if (paused) return { ok: false, block: 'Aapne Chrome window band ki thi, isliye kaam ruka hai. Channel Slots mein "▶ Kaam chalu karo" dabao.' };
+    const s = slots[id];
+    if (!s) return { ok: false, block: 'Is channel ka slot nahi bana. Channel Slots kholo aur "Slot banao" / login karo.' };
+    if (s.status === 'ready') return { ok: true };
+    try { await api('/slots/' + id + '/check', 'POST', {}, 180000); } catch (_) {}
+    await refresh();
+    return slots[id] && slots[id].status === 'ready' ? { ok: true } : { ok: false, block: (s.title || 'Channel') + ': slot Ready nahi hai (' + ((slots[id] && slots[id].status) || 'error') + '). Channel Slots mein Health check / login karo.' };
+  }
   const ready = (channelId) => cfg().on && runnerUp && slots[channelId] && slots[channelId].status === 'ready';
   // 2.0.22: Copyright claims refresh ops (nav/href/cfg/call/dom/next) inside the channel's slot, after the runner switched + verified it
   async function ext(id, cmd, ms) {
@@ -196,5 +210,5 @@
   document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('[data-slotpanel]')) openPanel(); });
   setInterval(() => { if (cfg().token && !qGet()) refresh(); }, 60000);
   setInterval(() => { if (qGet()) qTick(); else { const box = document.querySelector('#dp-slots > div'); if (box && !box.contains(document.activeElement) && Object.values(slots).some((s) => s.loginOpen || (s.autoCheck && s.autoCheck.running))) render(box).then(() => { if (lastNote) note(lastNote); }).catch(() => {}); } }, 5000);
-  window.DPSlots = { isPaused: () => paused, ready, runStep, ext, refresh, open: openPanel, autoCreate };
+  window.DPSlots = { ensure, isPaused: () => paused, ready, runStep, ext, refresh, open: openPanel, autoCreate };
 })();
