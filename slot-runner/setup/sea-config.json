@@ -1,0 +1,1 @@
+{ "main": "sea-main.js", "output": "sea-prep.blob", "disableExperimentalSEAWarning": true, "useCodeCache": false, "useSnapshot": false, "assets": { "app.bin": "app.bin" } }

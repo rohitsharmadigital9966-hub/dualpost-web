@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const S = require('./slots');
 const B = require('./browser');
-const VERSION = '0.2.0-beta';
+const VERSION = '0.3.0-beta';
 const BETA_URL = 'https://rohitsharmadigital9966-hub.github.io/dualpost-web/beta/';
 const { exec } = require('child_process');
 const PORT = Number(process.env.DP_PORT || 47321);
@@ -22,8 +22,9 @@ const isPaired = () => fs.existsSync(PAIRED_FILE);
 function openTool() {
   const url = BETA_URL + '#dpslot=' + TOKEN;
   if (process.env.DP_NO_OPEN) return;
-  const cmd = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;
-  exec(cmd, () => {});
+  // 0.3.0: open in the user's own Google Chrome (normal profile), not the Windows default browser
+  try { const p = require('child_process').spawn(S.chromePath(), [url], { detached: true, stdio: 'ignore' }); p.on('error', fallback); p.unref(); return; } catch (_) { fallback(); }
+  function fallback() { const cmd = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`; exec(cmd, () => {}); }
 }
 // 0.2.0 auto check: user closed the login window -> verify the slot (Studio on this channel?) and mark it ready, no "Ho gaya" needed
 const autoChecks = new Map(); // channelId -> { at, running, ok, reason }
@@ -65,6 +66,8 @@ const server = http.createServer(async (req, res) => {
   if (!isPaired()) { try { fs.writeFileSync(PAIRED_FILE, new Date().toISOString()); } catch (_) {} }
   try {
     const m = u.pathname.match(/^\/slots(?:\/([^/]+)(?:\/(\w+))?)?$/);
+    if (u.pathname === '/shutdown' && req.method === 'POST') { send(200, { ok: true }); setTimeout(() => process.exit(0), 300); return; }
+    if (u.pathname === '/open-tool' && req.method === 'POST') { openTool(); return send(200, { ok: true }); }
     if (u.pathname === '/settings') return send(200, req.method === 'POST' ? S.setSettings(await body(req)) : S.settings());
     if (!m) return send(404, { error: 'not found' });
     const [, id, act] = m;
@@ -80,10 +83,16 @@ const server = http.createServer(async (req, res) => {
     return send(404, { error: 'not found' });
   } catch (e) { return send(e.code === 409 ? 409 : 500, { error: String(e.message || e) }); }
 });
+try { process.title = 'DualPost Slot Runner ' + VERSION; } catch (_) {}
+// 0.3.0: already running (desktop icon clicked twice)? just open the tool and quit
+server.on('error', (e) => {
+  if (e.code !== 'EADDRINUSE') { console.error(e); process.exit(1); }
+  http.get({ host: '127.0.0.1', port: PORT, path: '/health' }, (r) => { let b = ''; r.on('data', (c) => (b += c)); r.on('end', () => { if (/dualpost-slot-runner/.test(b)) { console.log('DualPost Slot Runner pehle se chal raha hai. Tool khol raha hoon.'); openTool(); } else console.log('Port ' + PORT + ' koi aur app use kar raha hai.'); setTimeout(() => process.exit(0), 1500); }); }).on('error', () => process.exit(1));
+});
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`DualPost Slot Runner ${VERSION} chal raha hai: http://127.0.0.1:${PORT}`);
   console.log(`Tool mein ye token daalo: ${TOKEN}`);
   console.log(`Slots folder: ${S.SLOT_DIR}`);
   console.log('Ye window khuli rakho. Band karne par slots ka kaam ruk jayega.');
-  if (!isPaired()) { console.log('Beta tool apne aap khul raha hai, token wahan khud jud jayega:'); console.log(BETA_URL + '#dpslot=' + TOKEN); openTool(); }
+  if (!isPaired() || process.env.DP_OPEN_TOOL) { console.log('Beta tool apne aap khul raha hai, token wahan khud jud jayega:'); console.log(BETA_URL + '#dpslot=' + TOKEN); openTool(); }
 });

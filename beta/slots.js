@@ -1,3 +1,4 @@
+// 2.0.18-beta: Chrome Local Network Access fix (targetAddressSpace + permission check + 'Runner se jodo' click), one-click Setup download, Ready count, 'Sab channels login karo'.
 // 2.0.17-beta: auto pairing (#dpslot=), auto slot on Connect, 'sab ke slot' queue, auto check when the login window closes.
 // 2.0.14-beta: Channel Slots (beta only). One Chrome profile per channel, driven by the local DualPost Slot Runner.
 // Studio steps of a channel with a READY slot go to the runner; every other channel keeps the old Helper path.
@@ -16,7 +17,8 @@
   async function api(path, method, body, ms) {
     const c = cfg(); const ac = new AbortController(); const t = setTimeout(() => ac.abort(), ms || 15000);
     try {
-      const r = await fetch(c.url + path, { method: method || 'GET', headers: { 'Content-Type': 'application/json', 'X-DP-Token': c.token }, body: body ? JSON.stringify(body) : undefined, signal: ac.signal });
+      const loop = /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(c.url);
+      const r = await fetch(c.url + path, { ...(loop ? { targetAddressSpace: 'loopback' } : {}), method: method || 'GET', headers: { 'Content-Type': 'application/json', 'X-DP-Token': c.token }, body: body ? JSON.stringify(body) : undefined, signal: ac.signal });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || ('Runner error ' + r.status));
       return j;
@@ -24,7 +26,22 @@
   }
   async function refresh() {
     try { const h = await api('/health', 'GET', null, 3000); runnerUp = !!h.ok; if (!h.paired) { lastErr = 'Token match nahi hua'; slots = {}; return; } const j = await api('/slots'); slots = {}; for (const s of j.slots || []) slots[s.channelId] = s; lastErr = ''; }
-    catch (e) { runnerUp = false; slots = {}; lastErr = /abort|fetch/i.test(String(e.message)) ? 'Runner nahi chal raha (PC par "node runner.js" chalao)' : e.message; }
+    catch (e) {
+      runnerUp = false; slots = {};
+      if (!/abort|fetch|network/i.test(String(e.message))) { lastErr = e.message; return; }
+      const p = await lnaState();
+      lastErr = p === 'denied' ? 'Chrome ne runner se baat block ki hai. Address bar mein URL ke left icon > Site settings > "Local network access" (ya "Loopback network") > Allow, phir page reload karo.'
+        : p === 'prompt' ? 'Neeche "Runner se jodo" dabao. Chrome permission maange to Allow karo.'
+        : 'DualPost Slot Runner band hai. Desktop par "DualPost Slot Runner" icon chalao. App nahi hai to neeche se Setup download karo.';
+      lnaPrompt = p === 'prompt';
+    }
+  }
+  let lnaPrompt = false;
+  async function lnaState() {
+    for (const name of ['loopback-network', 'local-network-access', 'local-network']) {
+      try { const r = await navigator.permissions.query({ name }); return r.state; } catch (_) {}
+    }
+    return '';
   }
 
   // used by dp-web.js studioRunStep
@@ -59,8 +76,10 @@
         <label style="font-size:13px"><input type="checkbox" data-f="on" ${c.on ? 'checked' : ''}> Slots ON</label>
       </div>
       <div style="font-size:13px;margin-bottom:8px">Runner: ${runnerUp && !lastErr ? '<b style="color:#16a34a">Chal raha hai</b>' : `<b style="color:#dc2626">${esc(lastErr || 'Band')}</b>`}</div>
+      ${runnerUp && !lastErr ? '' : `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0"><button data-x="connect">🔌 Runner se jodo</button><a href="dualpost-slot-runner-setup-0.3.0-beta.zip" download style="padding:6px 10px;border-radius:8px;background:#7c3aed;color:#fff;text-decoration:none;font-size:13px">⬇ PC app Setup download (Windows)</a></div><div style="font-size:12px;opacity:.75">Setup: ZIP kholo → DualPost-Setup.exe double-click. Windows "protected your PC" dikhaye to "More info" → "Run anyway".</div>`}
+      ${acc.length ? `<div style="font-size:14px;margin:6px 0"><b>Ready: ${acc.filter((a) => slots[a.id] && slots[a.id].status === 'ready').length} / ${acc.length} channels</b></div>` : ''}
       <div style="font-size:13px;margin:6px 0;padding:8px;border-radius:8px;background:rgba(124,58,237,.12)">Tarika: Chrome window khulegi → usi Gmail se login → Studio mein wahi channel kholo → <b>window band kar do</b>. Check apne aap hoga, Ready ho jayega.</div>
-      ${(() => { const q = qGet(); const left = acc.filter((a) => !slots[a.id] || slots[a.id].status !== 'ready').length; return q ? `<div style="margin:6px 0"><b>Sab ke slot: ${esc(q.cur ? (acc.find((a) => a.id === q.cur) || {}).title || q.cur : '')} chal raha hai</b> (${left} baaki) <button data-x="qstop">Ruko</button></div>` : (runnerUp && !lastErr && left ? `<div style="margin:6px 0"><button data-x="qstart">Sab channels ke slot banao, ek-ek karke (${left})</button></div>` : ''); })()}`;
+      ${(() => { const q = qGet(); const left = acc.filter((a) => !slots[a.id] || slots[a.id].status !== 'ready').length; return q ? `<div style="margin:6px 0"><b>Sab ke slot: ${esc(q.cur ? (acc.find((a) => a.id === q.cur) || {}).title || q.cur : '')} chal raha hai</b> (${left} baaki) <button data-x="qstop">Ruko</button></div>` : (runnerUp && !lastErr && left ? `<div style="margin:6px 0"><button data-x="qstart">🔑 Sab channels login karo, ek-ek karke (${left} baaki)</button></div>` : ''); })()}`;
     for (const [mail, list] of Object.entries(byMail)) {
       h += `<div style="margin-top:10px;font-weight:600">${esc(mail)}</div>`;
       for (const a of list) {
@@ -88,6 +107,7 @@
     if (x === 'close') { wrap.remove(); return; }
     if (x === 'qstart') { qSet({ cur: '' }); await qTick(); return render(box); }
     if (x === 'qstop') { qSet(null); return render(box); }
+    if (x === 'connect') { b.disabled = true; await refresh(); return render(box); }
     if (x === 'save') { localStorage.setItem(K.token, box.querySelector('[data-f=token]').value.trim()); localStorage.setItem(K.on, box.querySelector('[data-f=on]').checked ? '1' : '0'); return render(box); }
     b.disabled = true;
     try {
