@@ -73,7 +73,7 @@
     const byMail = {}; for (const a of acc) (byMail[a.email || 'Email nahi pata'] = byMail[a.email || 'Email nahi pata'] || []).push(a);
     const readyIds = Object.values(slots).filter((s) => s.status === 'ready').map((s) => s.channelId);
     let h = `<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:16px">🧩 Channel Slots (beta)</b><button data-x="close">✕</button></div>
-      <p style="margin:6px 0;font-size:13px;opacity:.8">Har channel ka apna Chrome profile. Studio steps us channel ke slot mein chalenge, switch nahi hoga. Password tool kabhi save nahi karta.</p>
+      <p style="margin:6px 0;font-size:13px;opacity:.8">Ek Gmail login, saare channels. Har kaam aur "Studio kholo" se pehle tool sahi channel khud chunta hai aur channel ID se check karta hai. Password tool kabhi save nahi karta.</p>
       <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:8px 0">
         <input data-f="token" type="${PC ? 'hidden' : 'password'}" placeholder="Runner token" value="${esc(c.token)}" style="flex:1;min-width:160px">
         <button data-x="save">Save</button>

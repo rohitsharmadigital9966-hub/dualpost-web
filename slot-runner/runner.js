@@ -6,7 +6,8 @@ const fs = require('fs');
 const path = require('path');
 const S = require('./slots');
 const B = require('./browser');
-const VERSION = '0.5.0-beta';
+const VERSION = '0.5.1-beta';
+// 0.5.1: 'Studio kholo' opens through the channel's pageid sign-in link (no 'Oops, no permission'); health learns pageid
 // 0.5.0: one Gmail login for all channels (shared profile + channel switcher)
 // 0.4.0: DualPost Studio PC - the tool itself is served from ./web at http://localhost:PORT/ and opened as a Chrome app window
 const BETA_URL = 'https://rohitsharmadigital9966-hub.github.io/dualpost-web/beta/';

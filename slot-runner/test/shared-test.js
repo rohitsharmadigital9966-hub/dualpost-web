@@ -31,6 +31,8 @@ async function mock(id) {
   console.log('A (switch back):', JSON.stringify(await B.verify(A, h.page)));
   console.log('X (not on gmail):', JSON.stringify(await B.verify(X, h.page)).slice(0, 160));
   loggedIn = false; console.log('logged out:', JSON.stringify(await B.verify(C, h.page)).slice(0, 120)); loggedIn = true;
+  S.put(A, { pageId: '' }); const hc = await (async () => { await B.close(A); await B.close(C); const hh = await mock(A); return hh; })();
+  const r = await B.health(A); console.log('health A learns pageId:', r.ok, S.get(A).pageId);
   await B.close(A); await B.close(C);
   S.remove(C); console.log('shared dir kept after remove:', require('fs').existsSync(S.SHARED_DIR));
   process.exit(0);

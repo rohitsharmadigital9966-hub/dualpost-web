@@ -56,6 +56,18 @@ async function studioChannel(page, id) {
   }
   return '';
 }
+// 0.5.1: read (do not click) this channel's pageid from the switcher, so "Studio kholo" can open the right channel later
+async function learnPageId(id, page) {
+  const s = S.get(id) || {};
+  await nav(page, 'https://www.youtube.com/channel_switcher?next=' + encodeURIComponent('https://www.youtube.com/account'));
+  for (let i = 0; i < 20; i++) {
+    const r = await page.evaluate(`(${SW_SRC})(${JSON.stringify({ id, name: s.title || '', handle: '' })}, ${i % 6 === 5})`).catch(() => null);
+    if (r && r.best && r.best.pageId) { S.put(id, { pageId: r.best.pageId, au: r.best.au == null ? 0 : r.best.au }); return true; }
+    if (r && r.best && r.best.by === 'id' && i > 8) { S.put(id, { pageId: '', au: r.best.au == null ? 0 : r.best.au, mainChannel: true }); return true; }
+    await sleep(700);
+  }
+  return false;
+}
 async function switchTo(id, page) {
   const s = S.get(id) || {}; const studio = fill(SEL.studioChannelUrl, { channelId: id });
   if (s.pageId) { await nav(page, signinUrl(s.au, s.pageId, studio)); if (await studioChannel(page, id) === id) return { ok: true, via: 'saved' }; }
@@ -166,6 +178,7 @@ async function health1(id, opts = {}) {
   const h = await launch(id, opts);
   try {
     const v = await verify(id, h.page);
+    if (v.ok && S.shared() && !S.get(id).pageId && !S.get(id).mainChannel) await learnPageId(id, h.page).catch(() => {});
     await sleep(1500);
     const ram = S.ramMB(S.dirOf(s));
     const size = S.dirSizeMB(S.dirOf(s));
@@ -176,6 +189,16 @@ async function health1(id, opts = {}) {
 }
 
 // "Studio kholo": the slot's Chrome on that channel, left open for the user (automation flag off, no banner)
-async function openStudio(id) { const s = S.get(id); if (!s) throw new Error('slot not found'); await close(id); return S.openLogin(id, fill(SEL.studioChannelUrl, { channelId: id })); }
+// 0.5.1: shared login -> open through this channel's sign-in link (pageid), so Studio opens on THIS channel instead of "Oops, no permission"
+async function openStudio(id) { return lock(() => openStudio1(id)); }
+async function openStudio1(id) {
+  const s = S.get(id); if (!s) throw new Error('slot not found'); await close(id);
+  const studio = fill(SEL.studioChannelUrl, { channelId: id });
+  if (!S.shared()) return S.openLogin(id, studio);
+  for (const x of S.list()) await close(x.channelId);
+  if (s.pageId) return S.openLogin(id, signinUrl(s.au, s.pageId, studio));
+  if (s.mainChannel) return S.openLogin(id, `https://www.youtube.com/signin?action_handle_signin=true&authuser=${Number(s.au) || 0}&skip_identity_prompt=true&next=${encodeURIComponent(studio)}`);
+  return S.openLogin(id, 'https://www.youtube.com/channel_switcher?next=' + encodeURIComponent(studio));
+}
 
 module.exports = { launch, close, verify, runSlot, health, openStudio, isOpen: (id) => open.has(id) };
