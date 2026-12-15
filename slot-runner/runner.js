@@ -6,7 +6,8 @@ const fs = require('fs');
 const path = require('path');
 const S = require('./slots');
 const B = require('./browser');
-const VERSION = '0.5.1-beta';
+const VERSION = '0.6.0-beta';
+// 0.6.0: Community post, Channel Art (banner) and Copyright claims refresh also run in the slot (switch + channel ID check)
 // 0.5.1: 'Studio kholo' opens through the channel's pageid sign-in link (no 'Oops, no permission'); health learns pageid
 // 0.5.0: one Gmail login for all channels (shared profile + channel switcher)
 // 0.4.0: DualPost Studio PC - the tool itself is served from ./web at http://localhost:PORT/ and opened as a Chrome app window
@@ -66,7 +67,7 @@ async function withSlot(id, fn) { if (busy.has(id)) throw Object.assign(new Erro
 
 const view = (s) => s && ({ channelId: s.channelId, title: s.title, email: s.email, status: s.status, createdAt: s.createdAt, readyAt: s.readyAt, lastCheck: s.lastCheck, sizeMB: s.sizeMB, lastRamMB: s.lastRamMB, clonedFrom: s.clonedFrom || '', busy: busy.has(s.channelId), loginOpen: S.loginOpen(s.channelId), autoCheck: autoChecks.get(s.channelId) || null });
 
-async function body(req) { let b = ''; for await (const c of req) { b += c; if (b.length > 2e6) throw new Error('too big'); } return b ? JSON.parse(b) : {}; }
+async function body(req) { let b = ''; for await (const c of req) { b += c; if (b.length > 40e6) throw new Error('too big'); } return b ? JSON.parse(b) : {}; }
 
 const server = http.createServer(async (req, res) => {
   const origin = req.headers.origin || '';
@@ -102,17 +103,20 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === '/shutdown' && req.method === 'POST') { send(200, { ok: true }); setTimeout(() => process.exit(0), 300); return; }
     if (u.pathname === '/open-tool' && req.method === 'POST') { openTool(); return send(200, { ok: true }); }
     if (u.pathname === '/settings') return send(200, req.method === 'POST' ? S.setSettings(await body(req)) : S.settings());
+    if (u.pathname === '/resume' && req.method === 'POST') { B.resume(); return send(200, { ok: true }); }
     if (!m) return send(404, { error: 'not found' });
     const [, id, act] = m;
-    if (!id && req.method === 'GET') return send(200, { slots: S.list().map(view) });
+    if (!id && req.method === 'GET') return send(200, { slots: S.list().map(view), paused: B.paused() });
     if (!id && req.method === 'POST') { const b = await body(req); const s = S.create(b); if (b.cloneFrom) S.cloneLogin(b.cloneFrom, s.channelId); openLogin(s.channelId); return send(200, view(S.get(s.channelId))); }
     if (!S.get(id)) return send(404, { error: 'Slot nahi mila' });
     if (!act && req.method === 'DELETE') { S.closeLogin(id); await B.close(id); S.remove(id); return send(200, { ok: true }); }
+    if (/^(login|done|check|studio)$/.test(act) && req.method === 'POST') B.resume();
     if (act === 'login' && req.method === 'POST') { const b = await body(req).catch(() => ({})); openLogin(id, null, !!(b && b.force)); return send(200, view(S.get(id))); }
     if (act === 'done' && req.method === 'POST') { const r = await withSlot(id, () => B.health(id)); if (r.ok) S.put(id, { status: 'ready', readyAt: new Date().toISOString() }); return send(200, { ...r, slot: view(S.get(id)) }); }
     if (act === 'check' && req.method === 'POST') return send(200, await withSlot(id, () => B.health(id)));
+    if (act === 'ext' && req.method === 'POST') { const b = await body(req); try { return send(200, { ok: true, value: await B.extOp(id, b) }); } catch (e) { return send(200, { ok: false, error: String(e.message || e) }); } }
     if (act === 'studio' && req.method === 'POST') { await B.openStudio(id); return send(200, { ok: true }); }
-    if (act === 'run' && req.method === 'POST') { const b = await body(req); const steps = (b.steps || []).filter((x) => x && x.op && x.videoId); return send(200, { results: await withSlot(id, () => B.runSlot(id, steps, { keepOpen: b.keepOpen !== false })) }); }
+    if (act === 'run' && req.method === 'POST') { const b = await body(req); const steps = (b.steps || []).filter((x) => x && x.op && (x.videoId || /^studio-(community|banner)$/.test(x.op))); return send(200, { results: await withSlot(id, () => B.runSlot(id, steps, { keepOpen: b.keepOpen !== false })) }); }
     return send(404, { error: 'not found' });
   } catch (e) { return send(e.code === 409 ? 409 : 500, { error: String(e.message || e) }); }
 });

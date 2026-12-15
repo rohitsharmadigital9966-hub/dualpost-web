@@ -9,7 +9,7 @@ const cp = require('child_process');
 const { createRequire } = require('module');
 let sea = null; try { sea = require('node:sea'); } catch (_) {}
 
-const VERSION = '0.5.1-beta';
+const VERSION = '0.6.0-beta';
 const WIN = process.platform === 'win32';
 const HOME = process.env.DP_INSTALL_DIR || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share'), 'DualPost');
 const APP = path.join(HOME, 'app');

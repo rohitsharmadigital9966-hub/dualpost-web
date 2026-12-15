@@ -11,7 +11,7 @@
   const PC_TOKEN = (document.querySelector('meta[name="dp-slot-token"]') || {}).content || '';
   const PC = !!PC_TOKEN;
   const cfg = () => PC ? { url: location.origin, token: PC_TOKEN, on: localStorage.getItem(K.on) !== '0' } : ({ url: localStorage.getItem(K.url) || 'http://127.0.0.1:47321', token: localStorage.getItem(K.token) || '', on: localStorage.getItem(K.on) !== '0' });
-  let slots = {}; let runnerUp = false; let lastErr = '';
+  let slots = {}; let paused = false; let runnerUp = false; let lastErr = '';
   const QK = PFX + 'slots.queue';
   const qGet = () => { try { return JSON.parse(localStorage.getItem(QK) || 'null'); } catch (_) { return null; } };
   const qSet = (q) => { if (q) localStorage.setItem(QK, JSON.stringify(q)); else localStorage.removeItem(QK); };
@@ -29,7 +29,7 @@
     } finally { clearTimeout(t); }
   }
   async function refresh() {
-    try { const h = await api('/health', 'GET', null, 3000); runnerUp = !!h.ok; if (!h.paired) { lastErr = 'Token match nahi hua'; slots = {}; return; } const j = await api('/slots'); slots = {}; for (const s of j.slots || []) slots[s.channelId] = s; lastErr = ''; }
+    try { const h = await api('/health', 'GET', null, 3000); runnerUp = !!h.ok; if (!h.paired) { lastErr = 'Token match nahi hua'; slots = {}; return; } const j = await api('/slots'); paused = !!j.paused; slots = {}; for (const s of j.slots || []) slots[s.channelId] = s; lastErr = ''; }
     catch (e) {
       runnerUp = false; slots = {};
       if (!/abort|fetch|network/i.test(String(e.message))) { lastErr = e.message; return; }
@@ -50,6 +50,13 @@
 
   // used by dp-web.js studioRunStep
   const ready = (channelId) => cfg().on && runnerUp && slots[channelId] && slots[channelId].status === 'ready';
+  // 2.0.22: Copyright claims refresh ops (nav/href/cfg/call/dom/next) inside the channel's slot, after the runner switched + verified it
+  async function ext(id, cmd, ms) {
+    if (paused && cmd.op !== 'bye') { await refresh(); if (paused) throw Object.assign(new Error('Aapne Chrome window band ki, isliye kaam rok diya. Channel Slots mein "▶ Kaam chalu karo" dabao.'), { code: 'SLOT_PAUSED' }); }
+    const j = await api('/slots/' + id + '/ext', 'POST', cmd, Math.max(ms || 40000, cmd.op === 'use' ? 180000 : 0));
+    if (!j.ok) throw Object.assign(new Error(j.error || 'Slot error'), { code: 'SLOT', userMessage: j.error });
+    return j.value;
+  }
   async function runStep(msg) {
     let j;
     try { j = await api('/slots/' + msg.channelId + '/run', 'POST', { steps: [{ key: msg.op + ':' + msg.videoId, op: msg.op, videoId: msg.videoId, config: msg.config }] }, 300000); }
@@ -57,7 +64,7 @@
     const r = (j.results || [])[0] || { status: 'failed', error: 'Runner ne result nahi diya' };
     refresh();
     if (r.status === 'done') return { ...r, ok: true };
-    if (r.status === 'paused') return { stopped: true, error: r.error };
+    if (r.status === 'paused') { paused = true; return { stopped: true, error: r.error }; }
     if (r.status === 'needs_login') { if (slots[msg.channelId]) slots[msg.channelId].status = 'needs_login'; return { needs: 'login', error: r.error }; }
     return { ok: false, error: r.error, step: r.step, retry: r.retry, processing: r.processing };
   }
@@ -81,6 +88,7 @@
       </div>
       <div style="font-size:13px;margin-bottom:8px">Runner: ${runnerUp && !lastErr ? '<b style="color:#16a34a">Chal raha hai</b>' : `<b style="color:#dc2626">${esc(lastErr || 'Band')}</b>`}</div>
       ${runnerUp && !lastErr ? '' : PC ? '<div style="font-size:13px">DualPost PC app band ho gaya. Desktop par "DualPost Studio" icon dobara chalao.</div>' : `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0"><button data-x="connect">🔌 Runner se jodo</button><a href="dualpost-slot-runner-setup-0.3.0-beta.zip" download style="padding:6px 10px;border-radius:8px;background:#7c3aed;color:#fff;text-decoration:none;font-size:13px">⬇ PC app Setup download (Windows)</a></div><div style="font-size:12px;opacity:.75">Setup: ZIP kholo → DualPost-Setup.exe double-click. Windows "protected your PC" dikhaye to "More info" → "Run anyway".</div>`}
+      ${paused ? '<div style="background:#fef3c7;color:#92400e;border-radius:8px;padding:8px 10px;margin:6px 0;font-size:13px">⏸ Aapne Chrome window band ki, isliye saara kaam rok diya hai. Koi window apne aap nahi khulegi. <button data-x="resume">▶ Kaam chalu karo</button></div>' : ''}
       ${acc.length ? `<div style="font-size:14px;margin:6px 0"><b>Ready: ${acc.filter((a) => slots[a.id] && slots[a.id].status === 'ready').length} / ${acc.length} channels</b></div>` : ''}
       <div style="font-size:13px;margin:6px 0;padding:8px;border-radius:8px;background:rgba(124,58,237,.12)">Sirf <b>ek baar</b>: Chrome window khulegi → us Gmail se login karo jis par saare channels hain → <b>window band kar do</b>. Tool har channel khud dhoondh kar switch karega aur sab Ready ho jayenge. Doosri Gmail ke channels bhi hain to usi window mein "Add account" se wo Gmail bhi jod do.</div>
       ${(() => { const q = qGet(); const left = acc.filter((a) => !slots[a.id] || slots[a.id].status !== 'ready').length; return q ? `<div style="margin:6px 0"><b>Sab ke slot: ${esc(q.cur ? (acc.find((a) => a.id === q.cur) || {}).title || q.cur : '')} chal raha hai</b> (${left} baaki) <button data-x="qstop">Ruko</button></div>` : (runnerUp && !lastErr && left ? `<div style="margin:6px 0"><button data-x="qstart">🔑 Gmail login karo, ek baar (${left} channel baaki)</button></div>` : ''); })()}`;
@@ -111,6 +119,7 @@
     if (x === 'close') { wrap.remove(); return; }
     if (x === 'qstart') { qSet({ cur: '' }); await qTick(); return render(box); }
     if (x === 'qstop') { qSet(null); return render(box); }
+    if (x === 'resume') { await api('/resume', 'POST'); await render(box); msg('▶ Kaam fir se chalu. Rukey hue kaam ke liye "Run all pending" / Retry dabao.'); return; }
     if (x === 'connect') { b.disabled = true; await refresh(); return render(box); }
     if (x === 'save') { localStorage.setItem(K.token, box.querySelector('[data-f=token]').value.trim()); localStorage.setItem(K.on, box.querySelector('[data-f=on]').checked ? '1' : '0'); return render(box); }
     b.disabled = true;
@@ -187,5 +196,5 @@
   document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('[data-slotpanel]')) openPanel(); });
   setInterval(() => { if (cfg().token && !qGet()) refresh(); }, 60000);
   setInterval(() => { if (qGet()) qTick(); else { const box = document.querySelector('#dp-slots > div'); if (box && !box.contains(document.activeElement) && Object.values(slots).some((s) => s.loginOpen || (s.autoCheck && s.autoCheck.running))) render(box).then(() => { if (lastNote) note(lastNote); }).catch(() => {}); } }, 5000);
-  window.DPSlots = { ready, runStep, refresh, open: openPanel, autoCreate };
+  window.DPSlots = { isPaused: () => paused, ready, runStep, ext, refresh, open: openPanel, autoCreate };
 })();

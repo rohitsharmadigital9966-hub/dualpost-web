@@ -34,6 +34,16 @@ async function mock(id) {
   S.put(A, { pageId: '' }); const hc = await (async () => { await B.close(A); await B.close(C); const hh = await mock(A); return hh; })();
   const r = await B.health(A); console.log('health A learns pageId:', r.ok, S.get(A).pageId);
   await B.close(A); await B.close(C);
+  active = A; await mock(C);
+  console.log('ext use C:', await B.extOp(C, { op: 'use' }), 'active now', active === C ? 'C' : 'A');
+  console.log('ext href:', (await B.extOp(C, { op: 'nav', url: 'https://studio.youtube.com/channel/' + C + '/videos' })).slice(0, 60));
+  try { await B.extOp(C, { op: 'nav', url: 'https://evil.com/' }); console.log('BAD nav allowed'); } catch (e) { console.log('nav guard ok'); }
+  console.log('ext bye:', await B.extOp(C, { op: 'bye' }));
+  await mock(A); console.log('ext use A after bye (lock released):', await B.extOp(A, { op: 'use' }), active === A ? 'A' : 'C'); await B.extOp(A, { op: 'bye' });
+  { const hh = await mock(A); await hh.ctx.close(); await new Promise((r) => setTimeout(r, 500));
+    console.log('paused after user close:', B.paused(), JSON.stringify((await B.runSlot(A, [{ key: 'k', op: 'studio-rights-read', videoId: 'v' }]))[0]).slice(0, 90));
+    try { await B.extOp(A, { op: 'use' }); console.log('BAD ext ran'); } catch (e) { console.log('ext blocked ok'); }
+    B.resume(); console.log('resumed:', !B.paused()); }
   S.remove(C); console.log('shared dir kept after remove:', require('fs').existsSync(S.SHARED_DIR));
   process.exit(0);
 })().catch((e) => { console.error('FAIL', e); process.exit(1); });
