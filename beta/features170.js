@@ -1050,6 +1050,7 @@
     const go = root.querySelector('#cm-go'); go.disabled = cm.busy; go.innerHTML = cm.busy ? `<span class="x-spin"></span> ${esc(cm.prog || 'Posting…')}` : `${whenV ? 'Schedule post' : 'Post now'}${cm.sel.size > 1 ? ` on ${cm.sel.size} channels` : ''}`;
     let sb = root.querySelector('#cm-sched'); if (!sb) { sb = document.createElement('div'); sb.id = 'cm-sched'; sb.style.marginTop = '12px'; go.parentElement.insertAdjacentElement('afterend', sb); }
     sb.innerHTML = (cm.sched || []).length ? `<p class="x-tiny" style="margin-bottom:6px">Scheduled posts (posted from this tab at the time):</p>` + cm.sched.map((x) => `<div class="x-row"><span class="x-chip"><i></i>${esc(A.fmtDate(x.when))}</span><div style="min-width:0;flex:1"><p class="x-tiny">${esc((x.o.text || (x.o.videoId ? 'Video link' : '')).slice(0, 120))}${x.o.images.length ? ` · ${x.o.images.length} image(s)` : ''}</p></div><button class="x-btn x-btn--sm x-btn--danger" data-cmunsched="${esc(x.id)}">Cancel</button></div>`).join('') : '';
+    { const ls0 = root.querySelector('#cm-log'); let st = root.querySelector('#cm-status'); if (!st && ls0) { st = document.createElement('div'); st.id = 'cm-status'; st.style.cssText = 'margin:8px 0;padding:8px 10px;border-radius:8px;font-size:13px;background:rgba(124,58,237,.12)'; ls0.parentNode.insertBefore(st, ls0); } if (st) { const t = cm.busy ? '⏳ ' + (cm.prog || 'Posting…') : (cm.last || ''); st.textContent = t; st.hidden = !t; } }
     root.querySelector('#cm-log').innerHTML = cm.log.length ? cm.log.map((r) => `<div class="x-row"><span class="x-chip ${r.ok ? 'x-chip--ok' : 'x-chip--bad'}"><i></i>${r.ok ? 'Posted' : 'Failed'}</span><div class="x-qrow-meta" style="min-width:0;flex:1"><p class="x-rowtitle">${esc(r.channelTitle)} <span class="x-tiny">${esc(A.fmtDate(r.at))}</span></p><p class="x-tiny">${esc(r.text.slice(0, 140))}${r.images ? ` · ${r.images} image${r.images > 1 ? 's' : ''}` : ''}${r.poll ? ` · poll (${r.poll})` : ''}</p>${r.error ? `<p class="x-err">${esc(r.error)}</p>` : ''}</div><button class="x-btn x-btn--sm" data-open="${esc(r.url)}">Open</button></div>`).join('') : '<div class="x-empty">No posts yet.</div>';
     extStatus().then((st) => { const el = A.$('cm-ext'); if (el) el.innerHTML = st.studio ? `<p class="x-tiny">✓ Helper extension ${esc(st.version)} connected. Posts are made in your Chrome with your YouTube login.</p>` : extWarnHtml(st); });
   }
@@ -1092,7 +1093,7 @@
             return;
           }
           const r = await dp().call('community:post', payload);
-          cm.log = r.log; const ok = r.results.filter((x) => x.ok).length;
+          cm.log = r.log; const ok = r.results.filter((x) => x.ok).length; cm.last = r.results.map((x) => (x.ok ? '✓ Posted: ' : '✗ Failed: ') + x.channelTitle + (x.ok ? '' : ' – ' + x.error)).join(' | ');
           if (ok) { A.toast(`Posted on ${ok} channel${ok > 1 ? 's' : ''} ✓`, 'ok'); if (ok === r.results.length) { A.$('cm-text').value = ''; cm.images = []; cm.videoId = ''; cm.opts = ['', '']; cm.poll = false; } }
           if (ok < r.results.length) A.toast(`${r.results.length - ok} post${r.results.length - ok > 1 ? 's' : ''} failed. See the list below.`, 'error');
         } catch (err) { er.textContent = err.message; er.hidden = false; }

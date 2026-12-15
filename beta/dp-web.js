@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const CFG = window.DP_CONFIG || {};
-  const VERSION = '2.0.23-beta';
+  const VERSION = '2.0.24-beta';
   const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube', 'https://www.googleapis.com/auth/youtube.readonly', 'https://www.googleapis.com/auth/yt-analytics.readonly', 'https://www.googleapis.com/auth/yt-analytics-monetary.readonly', 'openid', 'email', 'profile'];
   const API = 'https://www.googleapis.com/youtube/v3';
   const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos';
@@ -1471,7 +1471,8 @@
     if (o.poll && o.poll.length && (poll.length < 2 || poll.length > 5)) throw AppError('A poll needs 2 to 5 options.', 'BAD_POLL');
     if (!text && !(o.images || []).length && !poll.length && !o.videoId) throw AppError('Write something or link a video to post.', 'EMPTY');
     if ((o.images || []).length && poll.length) throw AppError('A post can have images or a poll, not both.', 'BAD_POST');
-    await slotPrep(ids);
+    emit('community:progress', { running: true, text: 'Channel slot check ho raha…' });
+    try { await slotPrep(ids); } catch (e) { emit('community:progress', { running: false }); throw e; }
     if (!ids.every(slotOk)) { // 2.0.22-beta: channels with a Ready PC slot do not need the Helper
       const st = await extStatus();
       if (!st.ok) throw AppError('The DualPost Studio Helper extension is not connected. Install it (Copyright > Chrome extension setup), then try again.', 'NO_EXTENSION');
@@ -1481,7 +1482,7 @@
     const results = [];
     for (const id of ids) {
       const acc = store.accounts.find((a) => a.id === id);
-      emit('community:progress', { running: true, text: `Posting on ${acc.title}…` });
+      emit('community:progress', { running: true, text: slotOk(id) ? `${acc.title}: channel switch + post + check (PC slot)…` : `Posting on ${acc.title}…` });
       let r;
       try {
         const cm = { op: 'studio-community', type: 'studio-community', channelId: id, config: { text: full, images: o.images || [], poll, chName: acc.title || '', chHandle: acc.handle || '' } };

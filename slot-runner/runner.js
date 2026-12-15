@@ -116,7 +116,7 @@ const server = http.createServer(async (req, res) => {
     if (act === 'check' && req.method === 'POST') return send(200, await withSlot(id, () => B.health(id)));
     if (act === 'ext' && req.method === 'POST') { const b = await body(req); try { return send(200, { ok: true, value: await B.extOp(id, b) }); } catch (e) { return send(200, { ok: false, error: String(e.message || e) }); } }
     if (act === 'studio' && req.method === 'POST') { await B.openStudio(id); return send(200, { ok: true }); }
-    if (act === 'run' && req.method === 'POST') { const b = await body(req); const steps = (b.steps || []).filter((x) => x && x.op && (x.videoId || /^studio-(community|banner)$/.test(x.op))); return send(200, { results: await withSlot(id, () => B.runSlot(id, steps, { keepOpen: b.keepOpen !== false })) }); }
+    if (act === 'run' && req.method === 'POST') { const b = await body(req); const steps = (b.steps || []).filter((x) => x && x.op && (x.videoId || /^studio-(community|banner)$/.test(x.op))); return send(200, { results: await withSlot(id, () => B.runSlot(id, steps, { keepOpen: b.keepOpen !== false && !steps.every((x) => /^studio-(community|banner|rights-read)$/.test(x.op)) })) }); }
     return send(404, { error: 'not found' });
   } catch (e) { return send(e.code === 409 ? 409 : 500, { error: String(e.message || e) }); }
 });
