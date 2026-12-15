@@ -6,7 +6,8 @@ const fs = require('fs');
 const path = require('path');
 const S = require('./slots');
 const B = require('./browser');
-const VERSION = '0.4.0-beta';
+const VERSION = '0.5.0-beta';
+// 0.5.0: one Gmail login for all channels (shared profile + channel switcher)
 // 0.4.0: DualPost Studio PC - the tool itself is served from ./web at http://localhost:PORT/ and opened as a Chrome app window
 const BETA_URL = 'https://rohitsharmadigital9966-hub.github.io/dualpost-web/beta/';
 const { exec } = require('child_process');
@@ -36,7 +37,8 @@ function openTool() {
 }
 // 0.2.0 auto check: user closed the login window -> verify the slot (Studio on this channel?) and mark it ready, no "Ho gaya" needed
 const autoChecks = new Map(); // channelId -> { at, running, ok, reason }
-function autoCheck(id) {
+function autoCheck(id, single) {
+  const prev = autoChecks.get(id); if (prev && prev.running) return;
   autoChecks.set(id, { at: new Date().toISOString(), running: true });
   setTimeout(async () => {
     try {
@@ -44,10 +46,16 @@ function autoCheck(id) {
       if (r.ok) S.put(id, { status: 'ready', readyAt: new Date().toISOString() });
       autoChecks.set(id, { at: new Date().toISOString(), running: false, ok: !!r.ok, reason: r.reason || '' });
       console.log(`[auto check] ${id}: ${r.ok ? 'READY' : 'fail: ' + r.reason}`);
+      // 0.5.0: one Gmail login serves every channel -> check the other channels too
+      if (S.shared() && !single && r.loginOk) for (const x of S.list()) if (x.channelId !== id && x.status !== 'ready') autoCheck(x.channelId, true);
     } catch (e) { autoChecks.set(id, { at: new Date().toISOString(), running: false, ok: false, reason: String(e.message || e) }); }
   }, 1500);
 }
-const openLogin = (id, url) => S.openLogin(id, url, autoCheck);
+// 0.5.0: shared login: if the Gmail is already logged in (any slot ready), no window, just check this channel. force = open window anyway.
+const openLogin = (id, url, force) => {
+  if (S.shared() && !force && S.list().some((x) => x.status === 'ready' && x.channelId !== id)) { autoCheck(id); return { checking: true }; }
+  return S.openLogin(id, url, autoCheck);
+};
 
 // global concurrency (default 1): one slot at a time, plus a lock per slot
 let running = 0; const waiters = []; const busy = new Set();
@@ -99,7 +107,7 @@ const server = http.createServer(async (req, res) => {
     if (!id && req.method === 'POST') { const b = await body(req); const s = S.create(b); if (b.cloneFrom) S.cloneLogin(b.cloneFrom, s.channelId); openLogin(s.channelId); return send(200, view(S.get(s.channelId))); }
     if (!S.get(id)) return send(404, { error: 'Slot nahi mila' });
     if (!act && req.method === 'DELETE') { S.closeLogin(id); await B.close(id); S.remove(id); return send(200, { ok: true }); }
-    if (act === 'login' && req.method === 'POST') { openLogin(id); return send(200, view(S.get(id))); }
+    if (act === 'login' && req.method === 'POST') { const b = await body(req).catch(() => ({})); openLogin(id, null, !!(b && b.force)); return send(200, view(S.get(id))); }
     if (act === 'done' && req.method === 'POST') { const r = await withSlot(id, () => B.health(id)); if (r.ok) S.put(id, { status: 'ready', readyAt: new Date().toISOString() }); return send(200, { ...r, slot: view(S.get(id)) }); }
     if (act === 'check' && req.method === 'POST') return send(200, await withSlot(id, () => B.health(id)));
     if (act === 'studio' && req.method === 'POST') { await B.openStudio(id); return send(200, { ok: true }); }

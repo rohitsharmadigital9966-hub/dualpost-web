@@ -4,6 +4,8 @@ const { chromium } = require('playwright-core');
 const S = require('./slots');
 const SEL = require('./shared/studio-selectors.json');
 const { studioUi } = require('./shared/studio-steps');
+const { swRows } = require('./shared/sw-rows');
+const SW_SRC = swRows.toString();
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const fill = (t, o) => t.replace(/\{(\w+)\}/g, (_, k) => encodeURIComponent(o[k]));
@@ -11,14 +13,17 @@ const LOGIN_RE = new RegExp(SEL.loginUrlPattern);
 const NOPERM_RE = new RegExp(SEL.noPermissionText, 'i');
 const UI_SRC = studioUi.toString();
 
-const open = new Map(); // channelId -> { ctx, page, closedByUser }
+const open = new Map();
+// 0.5.0: shared profile = one Chrome at a time -> every slot job waits its turn
+let chain = Promise.resolve();
+const lock = (fn) => { if (!S.shared()) return fn(); const p = chain.then(fn, fn); chain = p.catch(() => {}); return p; }; // channelId -> { ctx, page, closedByUser }
 
 async function launch(id, opts = {}) {
   const s = S.get(id); if (!s) throw new Error('slot not found');
   if (open.has(id)) return open.get(id);
-  if ((Number(S.settings().concurrency) || 1) <= 1) for (const o of [...open.keys()]) { clearTimeout(idle.get(o)); await close(o); } // one slot window at a time
-  S.closeLogin(id); await sleep(300); // the plain login window holds the profile lock
-  const ctx = await chromium.launchPersistentContext(s.dir, {
+  if (S.shared() || (Number(S.settings().concurrency) || 1) <= 1) for (const o of [...open.keys()]) { clearTimeout(idle.get(o)); await close(o); } // one slot window at a time
+  if (S.shared()) for (const x of S.list()) S.closeLogin(x.channelId); else S.closeLogin(id); await sleep(300); // the plain login window holds the profile lock
+  const ctx = await chromium.launchPersistentContext(S.dirOf(s), {
     executablePath: S.chromePath(), headless: !!(opts.headless || process.env.DP_HEADLESS), viewport: null,
     ...(process.env.DP_PROXY ? { proxy: (() => { const x = new URL(process.env.DP_PROXY); return { server: x.protocol + '//' + x.host, username: decodeURIComponent(x.username), password: decodeURIComponent(x.password) }; })() } : {}),
     ignoreDefaultArgs: process.env.DP_NOSANDBOX ? ['--enable-automation'] : ['--enable-automation', '--no-sandbox'],
@@ -41,8 +46,45 @@ async function close(id) { const h = open.get(id); if (!h) return; h.closing = t
 
 async function nav(page, url) { await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {}); await sleep(1500); return page.url(); }
 
+// 0.5.0: shared login -> pick this brand channel on the same Gmail (youtube.com channel switcher row -> its sign-in link with pageid)
+const signinUrl = (au, pageId, next) => `https://www.youtube.com/signin?action_handle_signin=true&authuser=${Number(au) || 0}&pageid=${encodeURIComponent(pageId)}&skip_identity_prompt=true&next=${encodeURIComponent(next)}`;
+async function studioChannel(page, id) {
+  await nav(page, fill(SEL.studioChannelUrl, { channelId: id }));
+  for (let i = 0; i < 16; i++) {
+    const c = await page.evaluate(() => (window.ytcfg && window.ytcfg.get ? window.ytcfg.get('CHANNEL_ID') : '') || '').catch(() => '');
+    if (c) return c; if (LOGIN_RE.test(page.url())) return 'login'; await sleep(500);
+  }
+  return '';
+}
+async function switchTo(id, page) {
+  const s = S.get(id) || {}; const studio = fill(SEL.studioChannelUrl, { channelId: id });
+  if (s.pageId) { await nav(page, signinUrl(s.au, s.pageId, studio)); if (await studioChannel(page, id) === id) return { ok: true, via: 'saved' }; }
+  await nav(page, 'https://www.youtube.com/channel_switcher?next=' + encodeURIComponent('https://www.youtube.com/account'));
+  let r = null;
+  for (let i = 0; i < 24; i++) {
+    if (LOGIN_RE.test(page.url())) return { ok: false, reason: 'login' };
+    r = await page.evaluate(`(${SW_SRC})(${JSON.stringify({ id, name: s.title || '', handle: '' })}, ${i % 6 === 5})`).catch(() => null);
+    if (r && r.best && (r.best.pageId || r.best.url || r.best.x != null)) break;
+    await sleep(700);
+  }
+  const b = r && r.best; if (!b) return { ok: false, reason: 'not_on_this_gmail', names: (r && r.names) || [] };
+  if (b.pageId) await nav(page, signinUrl(b.au, b.pageId, studio));
+  else if (b.url) await nav(page, b.url);
+  else { await page.mouse.click(b.x, b.y); await sleep(3000); }
+  const got = await studioChannel(page, id);
+  if (got === id) { S.put(id, { pageId: b.pageId || '', au: b.au == null ? 0 : b.au }); return { ok: true, via: 'switcher' }; }
+  return { ok: false, reason: got === 'login' ? 'login' : 'switch_failed', openChannelId: got };
+}
+
 // gate before any step: right channel open, logged in, permission OK
 async function verify(id, page) {
+  const v0 = await verify1(id, page);
+  if (v0.ok || v0.reason === 'login' || !S.shared()) return v0;
+  const sw = await switchTo(id, page);
+  if (!sw.ok) return { ...v0, reason: sw.reason === 'login' ? 'login' : sw.reason === 'not_on_this_gmail' ? 'not_on_this_gmail' : v0.reason, names: sw.names };
+  return verify1(id, page);
+}
+async function verify1(id, page) {
   const href = await nav(page, fill(SEL.studioChannelUrl, { channelId: id }));
   if (LOGIN_RE.test(href)) return { ok: false, reason: 'login', href };
   let info = null;
@@ -57,7 +99,7 @@ async function verify(id, page) {
   if (info.ch !== id) return { ok: false, reason: 'channel_mismatch', openChannelId: info.ch, href: page.url() };
   return { ok: true, openChannelId: info.ch };
 }
-const reasonText = (r) => ({ login: 'Google login nahi hai', no_permission: 'Studio ne "no permission" dikhaya', channel_mismatch: 'Studio mein doosra channel khula', no_page: 'Studio page load nahi hua' }[r] || r);
+const reasonText = (r) => ({ not_on_this_gmail: 'ye channel is Gmail ki channel list mein nahi mila', login: 'Google login nahi hai', no_permission: 'Studio ne "no permission" dikhaya', channel_mismatch: 'Studio mein doosra channel khula', no_page: 'Studio page load nahi hua' }[r] || r);
 
 async function ui(page, kind, cfg, videoId) {
   return page.evaluate(`(${UI_SRC})(${JSON.stringify(kind)}, ${JSON.stringify(cfg || {})}, ${JSON.stringify(videoId)})`);
@@ -86,7 +128,8 @@ async function step(id, page, st) {
 }
 
 // run all given steps of ONE slot: verify once, then each step. Window closed by user = paused.
-async function runSlot(id, steps, opts = {}) {
+async function runSlot(id, steps, opts = {}) { return lock(() => runSlot1(id, steps, opts)); }
+async function runSlot1(id, steps, opts = {}) {
   const s = S.get(id); if (!s) return steps.map((x) => ({ key: x.key, status: 'failed', error: 'Slot nahi bana' }));
   const out = []; let h;
   try { h = await launch(id, opts); } catch (e) { S.put(id, { status: 'error', lastError: String(e.message || e) }); return steps.map((x) => ({ key: x.key, status: 'failed', error: 'Chrome nahi khula: ' + (e.message || e) })); }
@@ -98,7 +141,7 @@ async function runSlot(id, steps, opts = {}) {
     h.verifiedAt = v.ok ? (h.verifiedAt && fresh ? h.verifiedAt : Date.now()) : 0;
     if (!v.ok) {
       S.put(id, { status: 'needs_login' });
-      const msg = `${s.title || id} (${s.email || 'email?'}): ${reasonText(v.reason)}. Is slot mein dobara login karo.`;
+      const msg = `${s.title || id} (${s.email || 'email?'}): ${reasonText(v.reason)}. "Login window kholo" dabao.`;
       return steps.map((x) => ({ key: x.key, status: 'needs_login', error: msg }));
     }
     S.put(id, { status: 'ready' });
@@ -117,17 +160,18 @@ async function runSlot(id, steps, opts = {}) {
 }
 const idle = new Map();
 
-async function health(id, opts = {}) {
+async function health(id, opts = {}) { return lock(() => health1(id, opts)); }
+async function health1(id, opts = {}) {
   const s = S.get(id); if (!s) throw new Error('slot not found');
   const h = await launch(id, opts);
   try {
     const v = await verify(id, h.page);
     await sleep(1500);
-    const ram = S.ramMB(s.dir);
-    const size = S.dirSizeMB(s.dir);
+    const ram = S.ramMB(S.dirOf(s));
+    const size = S.dirSizeMB(S.dirOf(s));
     const title = await h.page.title().catch(() => '');
     S.put(id, { status: v.ok ? 'ready' : (s.status === 'new' ? 'new' : 'needs_login'), lastCheck: { at: new Date().toISOString(), ...v }, sizeMB: size, lastRamMB: ram });
-    return { channelId: id, loginOk: v.ok || v.reason === 'channel_mismatch', ok: v.ok, reason: v.ok ? '' : reasonText(v.reason), openChannelId: v.openChannelId || '', pageTitle: title, sizeMB: size, ramMB: ram };
+    return { channelId: id, loginOk: v.ok || !['login', 'no_page'].includes(v.reason), ok: v.ok, reason: v.ok ? '' : reasonText(v.reason), openChannelId: v.openChannelId || '', pageTitle: title, sizeMB: size, ramMB: ram };
   } finally { await close(id); }
 }
 

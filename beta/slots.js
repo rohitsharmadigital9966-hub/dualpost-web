@@ -1,3 +1,4 @@
+// 2.0.20-beta: one Gmail login for all channels (runner 0.5.0 shared profile + channel switcher); per-slot login = force window.
 // 2.0.19-beta: PC app mode (served by DualPost Studio PC on localhost: same-origin runner, token from <meta>).
 // 2.0.18-beta: Chrome Local Network Access fix (targetAddressSpace + permission check + 'Runner se jodo' click), one-click Setup download, Ready count, 'Sab channels login karo'.
 // 2.0.17-beta: auto pairing (#dpslot=), auto slot on Connect, 'sab ke slot' queue, auto check when the login window closes.
@@ -81,8 +82,8 @@
       <div style="font-size:13px;margin-bottom:8px">Runner: ${runnerUp && !lastErr ? '<b style="color:#16a34a">Chal raha hai</b>' : `<b style="color:#dc2626">${esc(lastErr || 'Band')}</b>`}</div>
       ${runnerUp && !lastErr ? '' : PC ? '<div style="font-size:13px">DualPost PC app band ho gaya. Desktop par "DualPost Studio" icon dobara chalao.</div>' : `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0"><button data-x="connect">🔌 Runner se jodo</button><a href="dualpost-slot-runner-setup-0.3.0-beta.zip" download style="padding:6px 10px;border-radius:8px;background:#7c3aed;color:#fff;text-decoration:none;font-size:13px">⬇ PC app Setup download (Windows)</a></div><div style="font-size:12px;opacity:.75">Setup: ZIP kholo → DualPost-Setup.exe double-click. Windows "protected your PC" dikhaye to "More info" → "Run anyway".</div>`}
       ${acc.length ? `<div style="font-size:14px;margin:6px 0"><b>Ready: ${acc.filter((a) => slots[a.id] && slots[a.id].status === 'ready').length} / ${acc.length} channels</b></div>` : ''}
-      <div style="font-size:13px;margin:6px 0;padding:8px;border-radius:8px;background:rgba(124,58,237,.12)">Tarika: Chrome window khulegi → usi Gmail se login → Studio mein wahi channel kholo → <b>window band kar do</b>. Check apne aap hoga, Ready ho jayega.</div>
-      ${(() => { const q = qGet(); const left = acc.filter((a) => !slots[a.id] || slots[a.id].status !== 'ready').length; return q ? `<div style="margin:6px 0"><b>Sab ke slot: ${esc(q.cur ? (acc.find((a) => a.id === q.cur) || {}).title || q.cur : '')} chal raha hai</b> (${left} baaki) <button data-x="qstop">Ruko</button></div>` : (runnerUp && !lastErr && left ? `<div style="margin:6px 0"><button data-x="qstart">🔑 Sab channels login karo, ek-ek karke (${left} baaki)</button></div>` : ''); })()}`;
+      <div style="font-size:13px;margin:6px 0;padding:8px;border-radius:8px;background:rgba(124,58,237,.12)">Sirf <b>ek baar</b>: Chrome window khulegi → us Gmail se login karo jis par saare channels hain → <b>window band kar do</b>. Tool har channel khud dhoondh kar switch karega aur sab Ready ho jayenge. Doosri Gmail ke channels bhi hain to usi window mein "Add account" se wo Gmail bhi jod do.</div>
+      ${(() => { const q = qGet(); const left = acc.filter((a) => !slots[a.id] || slots[a.id].status !== 'ready').length; return q ? `<div style="margin:6px 0"><b>Sab ke slot: ${esc(q.cur ? (acc.find((a) => a.id === q.cur) || {}).title || q.cur : '')} chal raha hai</b> (${left} baaki) <button data-x="qstop">Ruko</button></div>` : (runnerUp && !lastErr && left ? `<div style="margin:6px 0"><button data-x="qstart">🔑 Gmail login karo, ek baar (${left} channel baaki)</button></div>` : ''); })()}`;
     for (const [mail, list] of Object.entries(byMail)) {
       h += `<div style="margin-top:10px;font-weight:600">${esc(mail)}</div>`;
       for (const a of list) {
@@ -91,9 +92,9 @@
         const ac = s && s.autoCheck && !s.autoCheck.running && !s.autoCheck.ok && s.status !== 'ready' ? s.autoCheck.reason : '';
         const chk = s && s.lastCheck ? (s.lastCheck.ok ? 'OK' : (s.lastCheck.reason || '')) : '';
         h += `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid rgba(127,127,127,.2)">
-          <span style="flex:1;min-width:140px">${esc(a.title || a.id)}${s ? ` <span style="color:${COLOR[st]};font-size:12px">● ${LABEL[st] || st}</span>` : ''}${s && s.sizeMB != null ? `<span style="font-size:11px;opacity:.7"> · ${s.sizeMB} MB${s.lastRamMB ? ' · RAM ' + s.lastRamMB + ' MB' : ''}${chk ? ' · ' + esc(chk) : ''}</span>` : ''}${ac ? `<br><span style="font-size:12px;color:#dc2626">Auto check: ${esc(ac)}. "Is slot mein dobara login karo" dabao.</span>` : ''}</span>
+          <span style="flex:1;min-width:140px">${esc(a.title || a.id)}${s ? ` <span style="color:${COLOR[st]};font-size:12px">● ${LABEL[st] || st}</span>` : ''}${s && s.sizeMB != null ? `<span style="font-size:11px;opacity:.7"> · ${s.sizeMB} MB${s.lastRamMB ? ' · RAM ' + s.lastRamMB + ' MB' : ''}${chk ? ' · ' + esc(chk) : ''}</span>` : ''}${ac ? `<br><span style="font-size:12px;color:#dc2626">Auto check: ${esc(ac)}. "Login window kholo" dabao.</span>` : ''}</span>
           ${!s ? `<button data-x="create" data-id="${a.id}" data-t="${esc(a.title)}" data-m="${esc(a.email)}">Slot banao</button>` + (readyIds.length ? `<button data-x="clone" data-id="${a.id}" data-t="${esc(a.title)}" data-m="${esc(a.email)}" title="Ready slot ka Google login copy karo, phir sirf channel chuno">Login copy karke banao</button>` : '') : ''}
-          ${s && st !== 'ready' ? `<button data-x="done" data-id="${a.id}">Ho gaya</button><button data-x="login" data-id="${a.id}">🔑 Is slot mein dobara login karo</button>` : ''}
+          ${s && st !== 'ready' ? `<button data-x="done" data-id="${a.id}">Ho gaya</button><button data-x="login" data-id="${a.id}">🔑 Login window kholo</button>` : ''}
           ${s && st === 'ready' ? `<button data-x="studio" data-id="${a.id}">Studio kholo</button>` : ''}
           ${s ? `<button data-x="check" data-id="${a.id}">Health check</button><button data-x="del" data-id="${a.id}" title="Slot aur uska Chrome profile hatao">🗑</button>` : ''}
         </div>`;
@@ -120,7 +121,7 @@
         await api('/slots', 'POST', body, 30000);
         await render(box); msg('Chrome window khuli hai. Usme ' + (x === 'clone' ? '' : 'Google login karo, phir ') + 'Studio mein "' + b.dataset.t + '" channel kholo, phir window band kar do. Check apne aap hoga.'); return;
       }
-      if (x === 'login') { await api('/slots/' + id + '/login', 'POST'); msg('Chrome window khuli hai. Login karke wahi channel kholo, phir window band kar do.'); return; }
+      if (x === 'login') { await api('/slots/' + id + '/login', 'POST', { force: true }); msg('Chrome window khuli hai. Gmail login karo (pehle se ho to kuch mat karo), phir window band kar do. Channel tool khud chunega.'); return; }
       if (x === 'studio') { await api('/slots/' + id + '/studio', 'POST'); msg('Studio is channel ke slot mein khul gaya.'); return; }
       if (x === 'del') { if (!confirm('Is channel ka slot aur Chrome profile hata dein?')) return; await api('/slots/' + id, 'DELETE'); return render(box); }
       if (x === 'done' || x === 'check') {
